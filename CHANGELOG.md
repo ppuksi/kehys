@@ -12,7 +12,10 @@ with a reproduction). Every number below was measured, not estimated.
 - A 16-bit greyscale file had **no thumbnail at all** (`/thumb` → 404: Pillow's `I;16` cannot be
   resampled). It is converted to `L` first now, and the suite carries a 16-bit fixture.
 - Forty thumbnails meant **forty full-resolution decodes**: four 100 MP TIFFs peaked at 3.16 GB
-  RSS. `draft()` and `reduce()` cut the decode down before the resample.
+  RSS. Now `draft()` and `reduce()` shrink the decode before the resample, and a two-slot
+  semaphore bounds how many decodes run at once. Measured with six concurrent requests on two
+  81 MP TIFFs: **3 744 MB before, 1 271 MB after** — and the peak now follows the largest file
+  instead of the number of requests.
 - `/thumb/N` was cached for ten minutes while the URL is an *index* — after `s` the grid showed
   the old order's pictures. It revalidates with an ETag, like `/img`.
 - The wheel and the background-click were not gated by the overview: one scroll over the grid

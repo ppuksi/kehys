@@ -651,6 +651,9 @@ class State:
         self._meta: dict[int, dict] = {}
         self._prompts: OrderedDict[int, str] = OrderedDict()
         self._thumbs: OrderedDict[int, tuple[bytes, str]] = OrderedDict()
+        # forty thumbnails arrive at once; two decodes at a time is what keeps
+        # a folder of scans from turning 40 x 240 MB of pixels into one summoning
+        self._thumb_slots = threading.Semaphore(2)
         self.token = secrets.token_urlsafe(18)             # mutating routes need it
         self.settings = load_settings()
         self.meta_scale = self.settings["metaScale"]
@@ -843,33 +846,34 @@ class State:
             if idx in self._thumbs:
                 self._thumbs.move_to_end(idx)
                 return self._thumbs[idx]
-        from PIL import Image, ImageOps
-        with Image.open(self.files[idx]) as im:
-            try:
-                im.draft("RGB", (edge * 2, edge * 2))
-            except Exception:
-                pass
-            try:
-                im = ImageOps.exif_transpose(im)
-            except Exception:
-                pass
-            # 16-bit greyscale (I;16) cannot be resampled or drafted; it is a picture
-            # either way, so land it on a mode Pillow can shrink.
-            if im.mode in ("I", "I;16", "I;16B", "I;16L", "I;16N", "F"):
-                im = im.convert("L")
-            if im.mode == "P":
-                im = im.convert("RGBA" if "transparency" in im.info else "RGB")
-            factor = max(im.size) // (edge * 2)
-            if factor > 1:
-                im = im.reduce(factor)
-            im.thumbnail((edge, edge), Image.LANCZOS)
-            buf = io.BytesIO()
-            if im.mode in ("RGBA", "LA"):
-                im.save(buf, "PNG", optimize=True)
-                data, mime = buf.getvalue(), "image/png"
-            else:
-                im.convert("RGB").save(buf, "JPEG", quality=80)
-                data, mime = buf.getvalue(), "image/jpeg"
+        with self._thumb_slots:
+            from PIL import Image, ImageOps
+            with Image.open(self.files[idx]) as im:
+                try:
+                    im.draft("RGB", (edge * 2, edge * 2))
+                except Exception:
+                    pass
+                try:
+                    im = ImageOps.exif_transpose(im)
+                except Exception:
+                    pass
+                # 16-bit greyscale (I;16) cannot be resampled or drafted; it is a picture
+                # either way, so land it on a mode Pillow can shrink.
+                if im.mode in ("I", "I;16", "I;16B", "I;16L", "I;16N", "F"):
+                    im = im.convert("L")
+                if im.mode == "P":
+                    im = im.convert("RGBA" if "transparency" in im.info else "RGB")
+                factor = max(im.size) // (edge * 2)
+                if factor > 1:
+                    im = im.reduce(factor)
+                im.thumbnail((edge, edge), Image.LANCZOS)
+                buf = io.BytesIO()
+                if im.mode in ("RGBA", "LA"):
+                    im.save(buf, "PNG", optimize=True)
+                    data, mime = buf.getvalue(), "image/png"
+                else:
+                    im.convert("RGB").save(buf, "JPEG", quality=80)
+                    data, mime = buf.getvalue(), "image/jpeg"
         with self._lock:
             self._thumbs[idx] = (data, mime)
             while len(self._thumbs) > 96:          # one grid screen plus a margin

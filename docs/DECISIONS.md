@@ -239,7 +239,9 @@ cache keeps showing the previous order's pictures after `s`; the same reasoning 
 
 **Cost.** `draft()`/`reduce()` give up a little fidelity that a 200 px thumbnail cannot show; the
 ETag means forty conditional requests instead of forty cached hits, which measured cheaper than
-it sounds (they are 304s with no body).
+it sounds (they are 304s with no body). Thumbnails are decoded two at a time, so a grid of huge
+scans fills in more slowly than it would with forty threads — the alternative measured 3.7 GB of
+RSS for six of them.
 
 **Would change it if**: the grid ever shows a magnified thumbnail, where the reduced decode would
 start to be visible.
