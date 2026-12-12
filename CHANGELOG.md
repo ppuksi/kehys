@@ -3,6 +3,22 @@
 Versions are dated; folio is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.13 — 2026-12-12
+
+**Changed**
+- The metadata text now starts at **70 %** (the size he settled on) instead of 100 %.
+- `↑` / `↓` are the layout control: they raise and lower the fill threshold (85 % default),
+  which is the number that decides how many images share a screen, and the hint reports the
+  new page count. `[` / `]` remain aliases.
+- **`m` held + `↑` / `↓`** sizes the metadata text, so both live on the arrows without a
+  mode. Holding `m` no longer flashes the strips: OS auto-repeat is ignored, one press is
+  one toggle.
+
+**Added**
+- Settings save themselves: fill, per screen and text size go to
+  `~/.config/folio/settings.json` (atomic write) the moment they change, and are restored on
+  the next open. Flags still win for the run that passes them.
+
 ## 0.12 — 2026-12-12
 
 **Changed**

@@ -50,10 +50,12 @@ def check(label, cond, detail=""):
         fails.append(label)
 
 
-def call(url, method="GET", token=None):
-    req = urllib.request.Request(url, method=method)
+def call(url, method="GET", token=None, body=None):
+    req = urllib.request.Request(url, method=method, data=body)
     if token:
         req.add_header("X-Folio-Token", token)
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
             return r.status, r.read()
@@ -103,7 +105,8 @@ def main() -> int:
     proc = subprocess.Popen([sys.executable, FOLIO, "--no-open", "--idle", "60", tmp],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             env={**os.environ,
-                                 "XDG_CACHE_HOME": os.path.join(tmp, "cache")})
+                                 "XDG_CACHE_HOME": os.path.join(tmp, "cache"),
+                                 "XDG_CONFIG_HOME": os.path.join(tmp, "config")})
     base = None
     try:
         deadline = time.time() + 20
@@ -172,6 +175,42 @@ def main() -> int:
                   json.loads(body).get("chars") == 0 if status == 200 else False, status)
             status, _ = call(base + "api/prompt?i=99")
             check("prompt route bounds-checks the index", status == 400, status)
+
+            # Remembered settings: the knobs must survive a save and come back clamped.
+            status, body = call(base + "api/settings")
+            first = json.loads(body) if status == 200 else {}
+            check("settings have sane defaults",
+                  first == {"minFill": 0.85, "perPage": 6, "metaScale": 0.7}, first)
+            status, _ = call(base + "api/settings", method="POST",
+                             body=json.dumps({"minFill": 0.6}).encode())
+            check("settings refuse a save without the token", status == 403, status)
+            status, body = call(base + "api/settings", method="POST",
+                                token=manifest.get("token"),
+                                body=json.dumps({"minFill": 0.62, "perPage": 3,
+                                                 "metaScale": 0.55}).encode())
+            saved = json.loads(body) if status == 200 else {}
+            check("settings save and echo", saved.get("minFill") == 0.62
+                  and saved.get("perPage") == 3 and saved.get("metaScale") == 0.55, saved)
+            status, body = call(base + "api/settings")
+            check("settings persist for the next request",
+                  json.loads(body).get("minFill") == 0.62, body)
+            status, body = call(base + "api/list")
+            man2 = json.loads(body) if status == 200 else {}
+            check("the manifest carries the saved layout",
+                  man2.get("minFill") == 0.62 and man2.get("maxPerPage") == 3,
+                  man2.get("settings"))
+            status, body = call(base + "api/settings", method="POST",
+                                token=manifest.get("token"),
+                                body=json.dumps({"minFill": 0.1, "perPage": 40,
+                                                 "metaScale": 9}).encode())
+            clamped = json.loads(body) if status == 200 else {}
+            check("out-of-range settings are clamped",
+                  clamped == {"minFill": 0.5, "perPage": 9, "metaScale": 2.4}, clamped)
+            status, _ = call(base + "api/settings", method="POST",
+                             token=manifest.get("token"), body=b"not json")
+            check("settings reject a broken body", status == 400, status)
+            check("settings land in a file",
+                  os.path.exists(os.path.join(tmp, "config", "folio", "settings.json")))
 
             # A1111 written into Exif UserComment (the JPEG/WebP path), with JSON debris in
             # the tail: read the fields, drop the debris.

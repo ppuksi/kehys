@@ -81,21 +81,57 @@ if (hover) {
 
 const texts = await evaluate(
   "[...document.querySelectorAll('.meta.on')].map((b) => b.innerText.replace(/\\s+/g,' ').trim())");
-// the text must be adjustable with the arrow keys, and they must not page any more
+// plain arrows move the layout rule, not the text
 const pageBefore = await evaluate("state.page");
-const sizeBefore = await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize");
+const fillBefore = await evaluate("state.minFill");
+const fontBefore = await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize");
+await key("ArrowUp", "ArrowUp", 38);
+const fillAfter = await evaluate("state.minFill");
+check("up-arrow raises the layout fill", fillAfter > fillBefore, `${fillBefore} -> ${fillAfter}`);
+check("up-arrow leaves the text size alone",
+      (await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize")) === fontBefore,
+      fontBefore);
+await key("ArrowDown", "ArrowDown", 40);
+check("down-arrow lowers the fill again", (await evaluate("state.minFill")) < fillAfter,
+      await evaluate("state.minFill"));
+check("arrows do not change the page", (await evaluate("state.page")) === pageBefore);
+await sleep(900);
+const persisted = await evaluate("fetch('/api/settings').then((r) => r.json())");
+check("the change saved itself",
+      Math.abs((persisted.minFill ?? -1) - (await evaluate("state.minFill"))) < 0.001,
+      JSON.stringify(persisted));
+
+// holding M turns the arrows into the text-size control, and must not flap the strips
+const holdM = async (down, repeat = false) => {
+  await send("Input.dispatchKeyEvent", { type: down ? "rawKeyDown" : "keyUp", key: "m",
+    code: "KeyM", windowsVirtualKeyCode: 77, nativeVirtualKeyCode: 77, autoRepeat: repeat });
+  await sleep(250);
+};
+const onBefore = await evaluate("document.querySelectorAll('.meta.on').length");
+await holdM(true);
+const onAfter = await evaluate("document.querySelectorAll('.meta.on').length");
+check("holding m toggles exactly once", onAfter === (onBefore === cells ? 0 : cells),
+      `${onBefore} -> ${onAfter}`);
+await holdM(true, true);                  // what the keyboard sends while a key is held
+await holdM(true, true);
+check("auto-repeat does not flap the strips",
+      (await evaluate("document.querySelectorAll('.meta.on').length")) === onAfter,
+      await evaluate("document.querySelectorAll('.meta.on').length"));
+const sizeBefore2 = await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize");
+const fillHeld = await evaluate("state.minFill");
 await key("ArrowUp", "ArrowUp", 38);
 await key("ArrowUp", "ArrowUp", 38);
-const sizeAfter = await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize");
-check("up-arrow enlarges the metadata text",
-      parseFloat(sizeAfter) > parseFloat(sizeBefore), `${sizeBefore} -> ${sizeAfter}`);
-check("up-arrow does not change the page", (await evaluate("state.page")) === pageBefore);
-await key("ArrowDown", "ArrowDown", 40);
-await key("ArrowDown", "ArrowDown", 40);
-check("down-arrow shrinks it back",
-      parseFloat(await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize")) <=
-      parseFloat(sizeBefore) + 0.5, sizeBefore);
-check("down-arrow does not change the page", (await evaluate("state.page")) === pageBefore);
+const sizeAfter2 = await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize");
+check("m + up-arrow enlarges the text", parseFloat(sizeAfter2) > parseFloat(sizeBefore2),
+      `${sizeBefore2} -> ${sizeAfter2}`);
+check("m + up-arrow leaves the fill alone", (await evaluate("state.minFill")) === fillHeld);
+await holdM(false);
+if ((await evaluate("document.querySelectorAll('.meta.on').length")) === 0) {
+  await key("m", "KeyM", 77);             // panels on again for the copy test
+  await sleep(700);
+}
+check("strips are back on after the hold",
+      (await evaluate("document.querySelectorAll('.meta.on').length")) === cells);
 console.log(`page ${await evaluate("state.page + 1")} holds ${cells} image(s), ${texts.length} panel(s)`);
 ( texts || []).forEach((t, i) => console.log(`panel ${i + 1}:`, JSON.stringify(t.slice(0, 240))));
 const joined = (texts || []).join(" || ");

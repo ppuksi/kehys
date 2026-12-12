@@ -55,10 +55,11 @@ through to via KWin scripting; elsewhere that step is skipped.
 | `→` `←` `space` `PgUp/PgDn` `n` `p` | page (also mouse wheel, or click the empty background) |
 | `Home` `End` | first / last page |
 | `1`–`9` | max images per screen |
-| `[` `]` | pack tighter / bigger |
+| `[` `]` | pack tighter / bigger (the fill rule) |
+| `↑` `↓` | raise / lower the layout fill (85 % default) |
 | `m` | metadata strips on/off (all images on the page) |
+| `m` held + `↑` `↓` | metadata text smaller / bigger (70 % default) |
 | hover an image | its own strip, after ~0.6 s |
-| `↑` `↓` | metadata text smaller / bigger (default 100 %) |
 | click a metadata strip | copy the prompt (shift-click: the raw text) |
 | click an image | open it in your default image app |
 | `o` | open this page's first image |
@@ -79,8 +80,13 @@ length) or the generation settings; then the prompt. `m` shows every strip on th
 once, hovering one image reveals just its own.
 
 A long prompt is readable in full, not teased: the strip grows upward until it holds 80 % of
-the picture, so a 2 000-character recipe shows whole. `↑` / `↓` scale the text from 70 % to
-240 % (it also scales with window height, so a 4K screen does not get 12-pixel type).
+the picture, so a 2 000-character recipe shows whole. The text starts at 70 % and `m` + `↑` /
+`↓` scales it (50 %–240 %, also scaled by window height, so a 4K screen does not get 12-pixel
+type).
+
+**The layout rule is adjustable while you browse.** `↑` / `↓` (or `[` / `]`) move the fill
+threshold, which is the one number that decides how many images fit on a screen: raising it
+means bigger pictures, fewer per page. The info line reports the new page count as you go.
 
 **The info line is for small windows.** Page number, file range, fill percentage and filename
 appear in the top-left corner only when the window is not big (≤ 2100 × 1250 CSS px), and
@@ -116,6 +122,14 @@ A file the image library cannot open says so rather than inventing a pixel size.
 
 Videos in the folder are skipped and counted. When you open a single image, that image
 is outlined so you can see where you came in.
+
+## Settings
+
+The layout fill, the max per screen and the metadata text size are saved the moment you
+change them, in `~/.config/folio/settings.json`, and are picked up again next time. Flags
+still win for the run that passes them (`-f 0.9`, `-n 4`), and the saved values are what the
+keys start from. Delete the file to go back to the defaults: fill 85 %, 6 per screen, text
+70 %.
 
 ## Speed
 
