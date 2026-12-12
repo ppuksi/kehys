@@ -261,6 +261,7 @@ python3 scripts/mktest.py [dir]          # 9 known shapes
 python3 scripts/mktest.py [dir] --many 300   # the 300-image folder the grid probes want
 python3 scripts/mkcomfy.py [dir]         # PNGs carrying ComfyUI prompt data
 python3 scripts/mkdemo.py [dir]          # the abstract plates used in the screenshots
+python3 scripts/leakscan.py              # no secrets, no personal paths, no author emails
 ```
 
 The two Python suites need no browser. The rest drive a headless Chromium over the DevTools
