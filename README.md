@@ -102,8 +102,9 @@ amount of CSS can undo that.
 ## What it looks like
 
 These are captured from a generated demo set (`python3 scripts/mkdemo.py`: 25 abstract plates in
-six ratios), so nothing personal is on display. Dark background, no browser chrome: that is the
-window.
+six ratios) and, for the last two, from three public-domain comic pages
+(`python3 scripts/mkcomicdemo.py` downloads and checks them). Nothing personal is on display.
+Dark background, no browser chrome: that is the window.
 
 | | |
 |---|---|
@@ -111,6 +112,12 @@ window.
 | **A mixed page.** Four plates of different shapes, packed to fill the screen, nothing cropped. | **Two panoramas.** When one row cannot fill the screen, two rows can. |
 | ![The overview grid](docs/screenshots/05-overview.png) | ![The key sheet](docs/screenshots/06-key-sheet.png) |
 | **`g`, the overview.** One screenful of thumbnails at a time; the arrows move, `Enter` opens. | **`?`, the key sheet.** Every binding, in one place, from one table. |
+| ![Six pictures, three across and three down](docs/screenshots/07-six-boxes.jpg) | ![Three tall comic pages side by side](docs/screenshots/08-three-tall-comic.jpg) |
+| **Six on a page.** Plates at 5:4 go three across and three down, which is the arrangement that fills a 16:9 screen best. | **Three tall pages.** Comic pages, whole and side by side. The pages are public domain and credited in `docs/COMIC_DEMO.md`. |
+
+Six pictures only get three-and-three when the pictures are close to 5:4. Six wide strips, which
+is what most newspaper comic pages are, fill the screen better as four over two, so that is what
+you get instead: the rule follows the shapes, not a fixed grid.
 
 ![Metadata strips showing a generation prompt](docs/screenshots/04-metadata.png)
 
@@ -261,6 +268,7 @@ python3 scripts/mktest.py [dir]          # 9 known shapes
 python3 scripts/mktest.py [dir] --many 300   # the 300-image folder the grid probes want
 python3 scripts/mkcomfy.py [dir]         # PNGs carrying ComfyUI prompt data
 python3 scripts/mkdemo.py [dir]          # the abstract plates used in the screenshots
+python3 scripts/mkcomicdemo.py [dir]     # the public-domain comic pages, plus the 5:4 plates
 python3 scripts/leakscan.py              # no secrets, no personal paths, no author emails
 ```
 

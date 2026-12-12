@@ -3,6 +3,25 @@
 Versions are dated; kehys is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.20 — 2026-12-13
+
+**Added**
+- Two screenshots for the page shapes the gallery was missing: six pictures on one page
+  (`07-six-boxes.jpg`) and three tall ones (`08-three-tall-comic.jpg`).
+- `scripts/mkcomicdemo.py`, which builds both sets. The comic pages are public domain and are
+  downloaded from Wikimedia Commons at build time, with the licence and the aspect ratio checked
+  before anything is written. Nothing is redistributed here; `docs/COMIC_DEMO.md` credits each
+  page.
+- The README now says what the six-box page depends on. Three-and-three happens when the pictures
+  are near 5:4; six wide strips fill better as four over two, which is what the rule picks for
+  them. It is one rule, not two grids.
+
+**Noticed while building the demos**
+- Of the public-domain comic candidates that looked right by title and size, five were not comic
+  pages at all: two were advertisements, two were pages of prose, and one was a photograph of a
+  club. The licence and aspect checks in the script cannot catch that, so the last word on what
+  goes into a screenshot was looking at it.
+
 ## 0.19 — 2026-12-13
 
 Published: `https://github.com/ppuksi/kehys`.
