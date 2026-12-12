@@ -556,7 +556,9 @@ class DimStore:
         self.conn = None
 
 
-SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7}
+SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
+                     "shrink": 2600, "opener": "", "hud": "auto"}
+HUD_MODES = ("auto", "always", "never")
 
 
 def settings_path() -> str:
@@ -569,13 +571,18 @@ def clamp_settings(values: dict) -> dict:
     out = dict(SETTINGS_DEFAULTS)
     for key, lo, hi, kind in (("minFill", 0.5, 0.98, float),
                               ("perPage", 1, 9, int),
-                              ("metaScale", 0.5, 2.4, float)):
+                              ("metaScale", 0.5, 2.4, float),
+                              ("shrink", 0, 8000, int)):
         try:
             val = kind(values.get(key, out[key]))
             val = min(hi, max(lo, val))
             out[key] = round(val, 2) if kind is float else val
         except (TypeError, ValueError):
             pass
+    hud = str(values.get("hud", out["hud"])).strip().lower()
+    out["hud"] = hud if hud in HUD_MODES else "auto"
+    opener = values.get("opener", out["opener"])
+    out["opener"] = opener.strip() if isinstance(opener, str) else ""
     return out
 
 
@@ -793,14 +800,17 @@ class State:
 
     def settings_payload(self) -> dict:
         return {"minFill": self.opts.min_fill, "perPage": self.opts.per_page,
-                "metaScale": self.meta_scale}
+                "metaScale": self.meta_scale, "shrink": self.opts.shrink,
+                "opener": self.opts.opener, "hud": self.settings.get("hud", "auto")}
 
     def apply_settings(self, values: dict) -> dict:
-        """Persist and adopt: the layout knobs and the metadata text size."""
+        """Persist and adopt: the layout knobs, the text size, and the set-once preferences."""
         clean = save_settings({**self.settings, **values})
         self.settings = clean
         self.opts.min_fill = clean["minFill"]
         self.opts.per_page = clean["perPage"]
+        self.opts.shrink = clean["shrink"]
+        self.opts.opener = clean["opener"]
         self.meta_scale = clean["metaScale"]
         return clean
 
@@ -1151,6 +1161,7 @@ const state = {
   maxPer: 6, minFill: 0.85, gap: 8, pixel: false, title: "",
   W: 0, H: 0, startIdx: 0,
   metaScale: 1,                 // set from the saved settings on load
+  hudMode: "auto",              // auto | always | never, cycled with "h"
   token: "",                    // required for the mutating routes
   metaCache: new Map(),
   verified: new Set(),
@@ -1247,7 +1258,7 @@ function saveSettings() {
       method: "POST",
       headers: { "X-Folio-Token": state.token, "Content-Type": "application/json" },
       body: JSON.stringify({ minFill: state.minFill, perPage: state.maxPer,
-                             metaScale: state.metaScale }),
+                             metaScale: state.metaScale, hud: state.hudMode }),
     }).catch(() => {});
   }, 500);
 }
@@ -1358,9 +1369,11 @@ function showHint(text, ms) {
 let hudTimer = 0;
 
 /* The page counter is a crutch for small windows: on a big screen the pictures get the
-   whole frame, and in fullscreen there is no chrome at all. */
+   whole frame, in fullscreen there is no chrome at all, and `h` cycles the policy. */
 function hudWanted() {
   if (document.fullscreenElement) return false;
+  if (state.hudMode === "never") return false;
+  if (state.hudMode === "always") return true;
   return window.innerWidth <= 2100 && window.innerHeight <= 1250;
 }
 
@@ -1675,6 +1688,14 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     metaScaleBy(k === "." ? 0.15 : -0.15);
   }
+  else if (k === "h") {               // the info line: auto (small windows) / always / never
+    e.preventDefault();
+    const order = ["auto", "always", "never"];
+    state.hudMode = order[(order.indexOf(state.hudMode) + 1) % order.length];
+    saveSettings();
+    flash();
+    showHint("info line: " + state.hudMode, 1200);
+  }
   else if (k === "[") { e.preventDefault(); fillBy(-0.05); }
   else if (k === "]") { e.preventDefault(); fillBy(0.05); }
   else if (/^[1-9]$/.test(k)) {
@@ -1743,6 +1764,7 @@ fetch("/api/list").then((r) => r.json()).then(async (m) => {
     state.minFill = m.settings.minFill ?? state.minFill;
     state.maxPer = m.settings.perPage ?? state.maxPer;
     state.metaScale = m.settings.metaScale ?? state.metaScale;
+    state.hudMode = m.settings.hud ?? state.hudMode;
     document.documentElement.style.setProperty("--mscale", state.metaScale);
   }
   state.title = m.title;
@@ -1851,8 +1873,9 @@ def main(argv=None) -> int:
                          "used, else 0.85; lower packs more, smaller images per screen)")
     ap.add_argument("-r", "--recursive", action="store_true", help="walk subfolders")
     ap.add_argument("-s", "--sort", choices=["name", "mtime", "size"], default="name")
-    ap.add_argument("--shrink", type=int, default=2600,
-                    help="downscale files longer than this edge before sending (0 = never)")
+    ap.add_argument("--shrink", type=int, default=None,
+                    help="downscale files longer than this edge before sending "
+                         "(default: saved, else 2600; 0 = never)")
     ap.add_argument("-p", "--port", type=int, default=0, help="fixed port (default: random)")
     ap.add_argument("--browser", default="", help="browser command (default: autodetect)")
     ap.add_argument("--no-open", action="store_true", help="serve only, print the URL")
@@ -1862,9 +1885,9 @@ def main(argv=None) -> int:
     ap.add_argument("--files-only", action="store_true",
                     help="show exactly the files given and nothing else (default: an image "
                          "argument means its whole folder, opened at that image)")
-    ap.add_argument("--opener", default="",
-                    help="command used when you click an image (default: xdg-open, which "
-                         "opens your default image app; e.g. --opener gwenview)")
+    ap.add_argument("--opener", default=None,
+                    help="command used when you click an image (default: saved, else xdg-open, "
+                         "which opens your default image app; e.g. --opener gwenview)")
     opts = ap.parse_args(argv)
 
     # Remembered settings fill in whatever the command line did not specify: the flags
@@ -1874,7 +1897,12 @@ def main(argv=None) -> int:
         opts.per_page = saved["perPage"]
     if opts.min_fill is None:
         opts.min_fill = saved["minFill"]
+    if opts.shrink is None:
+        opts.shrink = saved["shrink"]
+    if opts.opener is None:
+        opts.opener = saved["opener"]
     opts.min_fill = min(0.98, max(0.5, float(opts.min_fill)))
+    opts.shrink = max(0, int(opts.shrink))
 
     try:
         import PIL  # noqa: F401

@@ -107,16 +107,28 @@ the old bitmap, which reads as a bug in the viewer. Hashing the payload is exact
 **Would change it if**: a folder lives on a very slow mount and the round trip shows up;
 then the ETag would come from (size, mtime) read during the dims pass instead of the bytes.
 
-## 8. No config file
+## 8. Settings are a tiny JSON file, not a config language
 
-**Decision.** Behaviour comes from flags (`-n`, `-f`, `-s`, `--shrink`, `--opener`), and
-`[`/`]`/`1-9` change the packing live.
+**Decision (revised 2026-12-13, superseding "no config file").** Six preferences live in
+`~/.config/folio/settings.json`: `minFill`, `perPage`, `metaScale` (changed from the viewer
+and saved immediately), plus `shrink`, `opener` and `hud` (set-once knobs with no live key
+worth spending). Everything else stays a flag.
 
-**Why.** A config file is a second source of truth for values that are worth adjusting
-once, while looking at a folder.
+**Why.** The original reasoning was that a config file is a second source of truth for values
+worth adjusting once. What actually happened: the layout fill and the text size are adjusted
+*while looking at a folder*, and re-typing a flag on every open is a tax that gets paid ten
+times a day. So the live knobs became sticky, and the file stayed naive JSON with a clamps
+table, an atomic write and no schema — not a config language. The set-once knobs joined for
+the opposite reason: `shrink` (downscale edge) and `opener` (which viewer a click launches)
+are decisions about a machine, not about this folder, so they belong in a file and not on a
+key.
 
-**Would change it if**: he starts wanting remembered per-folder settings, at which point the
-right shape is probably a tiny keyfile in `~/.config/folio/`, not a growing YAML.
+**Cost.** Two places can now set the same value; the rule that resolves it is "the flag wins
+for this run, the file is the default", and argparse defaults are `None` so an explicit flag
+is distinguishable from a saved value.
+
+**Would change it if**: per-folder behaviour is ever wanted (different fill for comics than for
+photos), at which point the shape is a lookup keyed by path, not a bigger flat file.
 
 ## 9. Generation metadata is read from the file, and copied with a click
 

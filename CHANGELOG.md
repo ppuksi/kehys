@@ -3,6 +3,21 @@
 Versions are dated; folio is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.14 — 2026-12-13
+
+**Added**
+- `settings.example.json` in the repo, and the settings file grew to the six preferences
+  worth keeping: `minFill`, `perPage`, `metaScale`, plus `shrink` (downscale edge, `0` =
+  never), `opener` (what a click launches, empty = `xdg-open`) and `hud` (the info line).
+- `h` cycles the info line: `auto` (small windows only) → `always` → `never`, remembered.
+- `--shrink` and `--opener` become defaults-from-settings when not passed, so a machine
+  preference is set once instead of remembered per command line.
+
+**Fixed (documentation)**
+- `docs/DECISIONS.md` still claimed "no config file" after 0.13 introduced one. Rewritten as
+  decision 8, with the reversal and its reasoning stated rather than quietly dropped.
+- The options table said the fill and per-screen defaults were fixed; they are "saved, else".
+
 ## 0.13 — 2026-12-12
 
 **Changed**

@@ -64,6 +64,7 @@ through to via KWin scripting; elsewhere that step is skipped.
 | click an image | open it in your default image app |
 | `o` | open this page's first image |
 | `f` / `Esc` | fullscreen on / off (`Esc` is the browser's own fullscreen exit) |
+| `h` | info line: auto (small windows) / always / never |
 | `z` | pixelated resampling for pixel art |
 | `i` | re-flash the status line |
 | `q` | quit |
@@ -107,14 +108,14 @@ A file the image library cannot open says so rather than inventing a pixel size.
 
 | | |
 |---|---|
-| `-n`, `--per-page {1..9}` | max images on one screen (default 6) |
-| `-f`, `--min-fill` | minimum screen area a page must cover (default 0.85) |
+| `-n`, `--per-page {1..9}` | max images on one screen (default: saved, else 6) |
+| `-f`, `--min-fill` | minimum screen area a page must cover (default: saved, else 0.85) |
 | `-r`, `--recursive` | walk subfolders |
 | `-s`, `--sort name\|mtime\|size` | order (default name, natural: `img10` after `img9`) |
-| `--shrink N` | downscale files longer than N px before sending (default 2600, `0` = never) |
+| `--shrink N` | downscale files longer than N px before sending (default: saved, else 2600, `0` = never) |
 | `-p`, `--port N` | fixed port (default 0 = the kernel picks a free one) |
 | `--browser CMD` | browser to drive (default: autodetect Chromium family, then your default) |
-| `--opener CMD` | what a click opens (default `xdg-open`, e.g. `--opener gwenview`) |
+| `--opener CMD` | what a click opens (default: saved, else `xdg-open`, e.g. `--opener gwenview`) |
 | `--files-only` | show exactly the files given, not their folder |
 | `--no-open` | serve and print the URL, do not open a window |
 | `--idle N` | exit after N idle seconds with no viewer (default 45, `0` = never) |
@@ -125,11 +126,23 @@ is outlined so you can see where you came in.
 
 ## Settings
 
-The layout fill, the max per screen and the metadata text size are saved the moment you
-change them, in `~/.config/folio/settings.json`, and are picked up again next time. Flags
-still win for the run that passes them (`-f 0.9`, `-n 4`), and the saved values are what the
-keys start from. Delete the file to go back to the defaults: fill 85 %, 6 per screen, text
-70 %.
+Six preferences are remembered in `~/.config/folio/settings.json`, saved the moment you
+change them and read back at startup. `settings.example.json` in the repo is the same shape
+with the defaults, if you would rather write the file by hand before the first run.
+
+| key | default | what it does |
+|---|---|---|
+| `minFill` | `0.85` | share of the screen a page must cover; `↑` `↓` (`[` `]`) change it |
+| `perPage` | `6` | max images on one screen; `1`–`9` |
+| `metaScale` | `0.7` | metadata text size; `m` + `↑` `↓` |
+| `shrink` | `2600` | downscale images longer than this edge before sending; `0` = never |
+| `opener` | `""` | command a click launches (empty = `xdg-open`, else e.g. `"gwenview"`) |
+| `hud` | `"auto"` | the info line: `auto` (small windows), `always`, `never`; `h` cycles it |
+
+Flags still win for the run that passes them (`-f 0.9`, `-n 4`, `--shrink 0`,
+`--opener gwenview`), and the saved values are what the keys start from. Delete the file to
+return to the defaults. Values are clamped on the way in, so a hand-edited `0.1` becomes
+`0.5` instead of a crash.
 
 ## Speed
 

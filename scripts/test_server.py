@@ -180,7 +180,8 @@ def main() -> int:
             status, body = call(base + "api/settings")
             first = json.loads(body) if status == 200 else {}
             check("settings have sane defaults",
-                  first == {"minFill": 0.85, "perPage": 6, "metaScale": 0.7}, first)
+                  first == {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
+                            "shrink": 2600, "opener": "", "hud": "auto"}, first)
             status, _ = call(base + "api/settings", method="POST",
                              body=json.dumps({"minFill": 0.6}).encode())
             check("settings refuse a save without the token", status == 403, status)
@@ -202,10 +203,18 @@ def main() -> int:
             status, body = call(base + "api/settings", method="POST",
                                 token=manifest.get("token"),
                                 body=json.dumps({"minFill": 0.1, "perPage": 40,
-                                                 "metaScale": 9}).encode())
+                                                 "metaScale": 9, "shrink": 99999,
+                                                 "hud": "sometimes",
+                                                 "opener": "  gwenview  "}).encode())
             clamped = json.loads(body) if status == 200 else {}
-            check("out-of-range settings are clamped",
-                  clamped == {"minFill": 0.5, "perPage": 9, "metaScale": 2.4}, clamped)
+            check("out-of-range numbers are clamped",
+                  clamped.get("minFill") == 0.5 and clamped.get("perPage") == 9
+                  and clamped.get("metaScale") == 2.4 and clamped.get("shrink") == 8000, clamped)
+            check("an unknown hud mode falls back to auto", clamped.get("hud") == "auto", clamped)
+            check("the opener is trimmed", clamped.get("opener") == "gwenview", clamped)
+            status, body = call(base + "api/list")
+            check("the opener setting reaches the running viewer",
+                  json.loads(body).get("settings", {}).get("opener") == "gwenview", body[:120])
             status, _ = call(base + "api/settings", method="POST",
                              token=manifest.get("token"), body=b"not json")
             check("settings reject a broken body", status == 400, status)

@@ -209,6 +209,27 @@ await evaluate("Object.defineProperty(document, 'fullscreenElement', { value: do
 check("fullscreen hides the counter", (await hudShown()) === false, "still visible");
 await evaluate("Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true });");
 
+// `h` cycles the policy: auto -> always -> never -> auto, and it is remembered
+const mode0 = await evaluate("state.hudMode");
+await key("h", "KeyH", 72);
+const modeAlways = await evaluate("state.hudMode");
+check("h moves the info line policy on", modeAlways !== mode0, `${mode0} -> ${modeAlways}`);
+await send("Emulation.setDeviceMetricsOverride",
+  { width: 2560, height: 1440, deviceScaleFactor: 1, mobile: false });
+await sleep(500);
+await evaluate("flash()");
+check("'always' shows the counter even on a big window", (await hudShown()) === true);
+await key("h", "KeyH", 72);
+const modeNever = await evaluate("state.hudMode");
+await evaluate("flash()");
+check("'never' keeps it hidden", (await hudShown()) === false, modeNever);
+await sleep(800);
+const persistedHud = await evaluate("fetch('/api/settings').then((r) => r.json())");
+check("the policy was saved", persistedHud.hud === modeNever, JSON.stringify(persistedHud));
+await key("h", "KeyH", 72);
+check("it cycles back round to auto", (await evaluate("state.hudMode")) === mode0,
+      await evaluate("state.hudMode"));
+
 console.log("");
 console.log(fails ? `${fails} FAILED` : "ALL PANEL CHECKS PASSED");
 ws.close();
