@@ -52,13 +52,13 @@ through to via KWin scripting; elsewhere that step is skipped.
 
 | | |
 |---|---|
-| `→` `←` `↑` `↓` `space` `PgUp/PgDn` `n` `p` | page (also mouse wheel, or click the empty background) |
+| `→` `←` `space` `PgUp/PgDn` `n` `p` | page (also mouse wheel, or click the empty background) |
 | `Home` `End` | first / last page |
 | `1`–`9` | max images per screen |
 | `[` `]` | pack tighter / bigger |
 | `m` | metadata strips on/off (all images on the page) |
 | hover an image | its own strip, after ~0.6 s |
-| `,` `.` | metadata text smaller / bigger |
+| `↑` `↓` | metadata text smaller / bigger (default 100 %) |
 | click a metadata strip | copy the prompt (shift-click: the raw text) |
 | click an image | open it in your default image app |
 | `o` | open this page's first image |
@@ -76,8 +76,15 @@ CSS can undo that.
 Every image carries its own strip along its bottom edge, three blocks at most: pixel size,
 bytes, format and modified date; then EXIF (camera, lens, exposure, aperture, ISO, focal
 length) or the generation settings; then the prompt. `m` shows every strip on the page at
-once, hovering one image reveals just its own, and `,` / `.` scale the text (it also scales
-with the window, so a 4K screen does not get 12-pixel type).
+once, hovering one image reveals just its own.
+
+A long prompt is readable in full, not teased: the strip grows upward until it holds 80 % of
+the picture, so a 2 000-character recipe shows whole. `↑` / `↓` scale the text from 70 % to
+240 % (it also scales with window height, so a 4K screen does not get 12-pixel type).
+
+**The info line is for small windows.** Page number, file range, fill percentage and filename
+appear in the top-left corner only when the window is not big (≤ 2100 × 1250 CSS px), and
+never in fullscreen. On a large screen the pictures get the whole frame.
 
 **Generated images are read properly.** folio reads every text blob an image carries and
 works out what it is: ComfyUI's graph (positive/negative through the sampler's links, the

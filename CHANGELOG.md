@@ -3,6 +3,19 @@
 Versions are dated; folio is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.12 — 2026-12-12
+
+**Changed**
+- The prompt is readable in full instead of teased: the strip grows upward to hold up to
+  80 % of the picture (17-20 prompt lines on a tall 3-up page), where it used to clamp at
+  four lines.
+- `↑` / `↓` now size the metadata text (70-240 %, 100 % default); they no longer page.
+  Page with `←` `→`, space, `PgUp`/`PgDn`, `n`/`p`, the wheel, or a background click.
+  `,` `.` stay as aliases.
+- The info line (page, range, fill %, filename) moved to the **top-left** and now only shows
+  on smaller windows (≤ 2100 × 1250 CSS px) and never in fullscreen, instead of flashing at
+  the bottom on every page change.
+
 ## 0.11 — 2026-12-12
 
 **Fixed**

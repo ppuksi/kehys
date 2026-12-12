@@ -81,18 +81,21 @@ if (hover) {
 
 const texts = await evaluate(
   "[...document.querySelectorAll('.meta.on')].map((b) => b.innerText.replace(/\\s+/g,' ').trim())");
-// the text must be adjustable: '.' grows it, ',' shrinks it
+// the text must be adjustable with the arrow keys, and they must not page any more
+const pageBefore = await evaluate("state.page");
 const sizeBefore = await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize");
-await key(".", "Period", 190);
-await key(".", "Period", 190);
+await key("ArrowUp", "ArrowUp", 38);
+await key("ArrowUp", "ArrowUp", 38);
 const sizeAfter = await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize");
-check("'.' enlarges the metadata text",
+check("up-arrow enlarges the metadata text",
       parseFloat(sizeAfter) > parseFloat(sizeBefore), `${sizeBefore} -> ${sizeAfter}`);
-await key(",", "Comma", 188);
-await key(",", "Comma", 188);
-check("',' shrinks it back",
+check("up-arrow does not change the page", (await evaluate("state.page")) === pageBefore);
+await key("ArrowDown", "ArrowDown", 40);
+await key("ArrowDown", "ArrowDown", 40);
+check("down-arrow shrinks it back",
       parseFloat(await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize")) <=
       parseFloat(sizeBefore) + 0.5, sizeBefore);
+check("down-arrow does not change the page", (await evaluate("state.page")) === pageBefore);
 console.log(`page ${await evaluate("state.page + 1")} holds ${cells} image(s), ${texts.length} panel(s)`);
 ( texts || []).forEach((t, i) => console.log(`panel ${i + 1}:`, JSON.stringify(t.slice(0, 240))));
 const joined = (texts || []).join(" || ");
@@ -144,6 +147,31 @@ await key("m", "KeyM", 77);
 await sleep(400);
 check("m hides them again",
   (await evaluate("document.querySelectorAll('.meta.on').length")) === 0);
+
+// The page counter belongs to small windows only, at the top left, and never in fullscreen.
+const hudShown = () => evaluate("document.getElementById('hud').classList.contains('on')");
+await send("Emulation.setDeviceMetricsOverride",
+  { width: 2560, height: 1440, deviceScaleFactor: 1, mobile: false });
+await sleep(600);
+await evaluate("flash()");
+check("no page counter on a big window", (await hudShown()) === false, "it showed at 2560x1440");
+
+await send("Emulation.setDeviceMetricsOverride",
+  { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+await sleep(700);
+await evaluate("flash()");
+check("page counter appears on a small window", (await hudShown()) === true, "hidden at 1280x800");
+const pos = await evaluate(`(() => {
+  const r = document.getElementById('hud').getBoundingClientRect();
+  return { top: Math.round(r.top), left: Math.round(r.left),
+           bottom: Math.round(r.bottom), h: document.documentElement.clientHeight };
+})()`);
+check("counter sits in the top-left corner", pos.top < 80 && pos.left < 40 &&
+      pos.bottom < pos.h / 2, JSON.stringify(pos));
+// fullscreen hides it: fake the state the handler reads
+await evaluate("Object.defineProperty(document, 'fullscreenElement', { value: document.documentElement, configurable: true }); flash()");
+check("fullscreen hides the counter", (await hudShown()) === false, "still visible");
+await evaluate("Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true });");
 
 console.log("");
 console.log(fails ? `${fails} FAILED` : "ALL PANEL CHECKS PASSED");
