@@ -1,15 +1,15 @@
 [Desktop Entry]
-Actions=openFolio
+Actions=openKehys
 Type=Service
-Name=Folio
-Name[fi]=Folio
+Name=Kehys
+Name[fi]=Kehys
 MimeType=inode/directory;image/jpeg;image/png;image/webp;image/avif;image/gif;image/bmp;image/tiff;
-Icon=folio
+Icon=kehys
 X-KDE-ServiceTypes=KonqPopupMenu/Plugin
 X-KDE-Priority=TopLevel
 
-[Desktop Action openFolio]
-Name=View in Folio
-Name[fi]=Näytä Folioissa
-Icon=folio
-Exec=folio %F
+[Desktop Action openKehys]
+Name=View in Kehys
+Name[fi]=Näytä Kehysissa
+Icon=kehys
+Exec=kehys %F

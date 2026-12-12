@@ -230,6 +230,106 @@ await key("h", "KeyH", 72);
 check("it cycles back round to auto", (await evaluate("state.hudMode")) === mode0,
       await evaluate("state.hudMode"));
 
+/* -------------------------------------------- the overview grid (g) ------ */
+
+await send("Emulation.setDeviceMetricsOverride",
+  { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
+await sleep(400);
+await key("g", "KeyG", 71);
+await sleep(900);
+const gridOn = await evaluate("document.getElementById('grid').classList.contains('on')");
+const gcells = await evaluate("document.querySelectorAll('#grid .gcell').length");
+const srcs = await evaluate("Array.from(document.querySelectorAll('#grid .gcell img')).map((i) => i.getAttribute('src'))");
+check("g opens an overview of thumbnails",
+      gridOn === true && gcells > 0 && srcs.every((s) => s.startsWith("/thumb/")),
+      `${gcells} cells, first=${srcs[0]}`);
+const gtotal = await evaluate("state.total");
+check("the overview holds one screenful (or the whole folder)",
+      gcells === Math.min(40, gtotal), `${gcells} of ${gtotal}`);
+const thumbBytes = await evaluate(
+  "fetch('/thumb/0').then(async (r) => (r.ok ? (await r.arrayBuffer()).byteLength : -1))");
+check("a thumbnail is a real, small payload", thumbBytes > 500 && thumbBytes < 90000, thumbBytes);
+
+const sel0 = await evaluate("state.gridSel");
+await key("ArrowRight", "ArrowRight", 39);
+await key("ArrowRight", "ArrowRight", 39);
+const sel1 = await evaluate("state.gridSel");
+check("arrows move the selection", sel1 === sel0 + 2, `${sel0} -> ${sel1}`);
+check("the selection is drawn", (await evaluate("document.querySelectorAll('#grid .gcell.sel').length")) === 1);
+
+await key("Enter", "Enter", 13);
+await sleep(1200);
+const afterJump = await evaluate(`({
+  open: document.getElementById('grid').classList.contains('on'),
+  start: state.pages[state.page] && state.pages[state.page].start })`);
+check("Enter closes the grid", afterJump.open === false, JSON.stringify(afterJump));
+check("and jumps to the chosen image", afterJump.start === sel1, JSON.stringify(afterJump));
+check("the page shows images after the jump",
+      (await evaluate("document.querySelectorAll('.cell').length")) > 0);
+await key("g", "KeyG", 71);
+await sleep(500);
+await key("Escape", "Escape", 27);
+await sleep(300);
+check("g then Esc closes it again",
+      (await evaluate("document.getElementById('grid').classList.contains('on')")) === false);
+
+/* ------------------------------------------------- the key sheet (?) ----- */
+
+await key("?", "Slash", 191);
+await sleep(400);
+const helpOn = await evaluate("document.getElementById('help').classList.contains('on')");
+const helpRows = await evaluate("document.querySelectorAll('#helptable tr').length");
+check("? opens the key sheet", helpOn === true && helpRows >= 15, `${helpRows} rows`);
+check("the sheet lists the new keys",
+      (await evaluate("document.getElementById('helptable').textContent")).includes("overview"));
+await key("Escape", "Escape", 27);
+await sleep(300);
+check("Esc closes the key sheet",
+      (await evaluate("document.getElementById('help').classList.contains('on')")) === false);
+
+/* --------------------------------------------------- copy path (y) ------- */
+
+await key("y", "KeyY", 89);
+await sleep(900);
+const copiedPath = await evaluate("navigator.clipboard.readText()").catch(() => "");
+check("y copies the path of the current image",
+      typeof copiedPath === "string" && copiedPath.includes("photoset"), copiedPath);
+await key("Y", "KeyY", 89);
+await sleep(900);
+const copiedName = await evaluate("navigator.clipboard.readText()").catch(() => "");
+check("Y copies the filename instead",
+      typeof copiedName === "string" && copiedName.endsWith(".png"), copiedName);
+
+/* ------------------------------------------------------- sort (s) -------- */
+
+const total0 = await evaluate("state.total");
+const listBefore = await evaluate("state.names.join('|')");
+await key("s", "KeyS", 83);
+await sleep(1500);
+const sort1 = await evaluate("state.sortBy");
+const listAfter = await evaluate("state.names.join('|')");
+const serverList = await evaluate("fetch('/api/list').then((r) => r.json()).then((m) => m.files.join('|'))");
+check("s switches the order and the page agrees with the server",
+      sort1 === "mtime" && listAfter === serverList, `${sort1}, match=${listAfter === serverList}`);
+const ends = await evaluate(`(async () => {
+  const a = await (await fetch('/api/meta?i=0')).json();
+  const b = await (await fetch('/api/meta?i=' + (state.total - 1))).json();
+  return { first: a.mtime, last: b.mtime };
+})()`);
+check("the mtime order really is oldest first",
+      typeof ends.first === "string" && ends.first !== "" && ends.first <= ends.last,
+      JSON.stringify(ends));
+check("the folder is the same size afterwards", (await evaluate("state.total")) === total0);
+check("dimensions follow the new order", (await evaluate("state.dims.length")) > 0);
+await key("s", "KeyS", 83);
+await sleep(1500);
+check("s cycles on to size", (await evaluate("state.sortBy")) === "size",
+      await evaluate("state.sortBy"));
+await key("s", "KeyS", 83);
+await sleep(1500);
+check("and back round to name", (await evaluate("state.sortBy")) === "name",
+      await evaluate("state.sortBy"));
+
 console.log("");
 console.log(fails ? `${fails} FAILED` : "ALL PANEL CHECKS PASSED");
 ws.close();

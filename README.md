@@ -1,4 +1,4 @@
-# folio
+# kehys
 
 A folder of pictures, shown as **pages**: each screen holds the largest number of
 complete, uncropped images that still fills it, chosen from their real aspect ratios.
@@ -9,16 +9,16 @@ panoramas, one 19:9 wallpaper. You do not configure that, and you never tune a r
 height. That is the whole idea.
 
 ```
-folio ~/Pictures/2026-06            # a folder
-folio photo.jpg                     # that folder, opened at that photo
-folio -r ~/Pictures                 # walk subfolders (a flat folder with no images
+kehys ~/Pictures/2026-06            # a folder
+kehys photo.jpg                     # that folder, opened at that photo
+kehys -r ~/Pictures                 # walk subfolders (a flat folder with no images
                                     #   walks them anyway rather than refusing to start)
-folio --files-only a.jpg b.png      # exactly these files
+kehys --files-only a.jpg b.png      # exactly these files
 ```
 
 ## The rule
 
-For the image at index *i*, folio tries n = 1..`--per-page` (default 6) and keeps the
+For the image at index *i*, kehys tries n = 1..`--per-page` (default 6) and keeps the
 **largest n whose single row still covers at least `--min-fill` of the screen**
 (default 85 %). A page is one justified row. If no single row clears that bar, it takes
 the largest *two-row* arrangement that does, which is what stacked panoramas and mixed
@@ -35,15 +35,15 @@ rather than a scrolling grid. `--min-fill 0.75` packs more, smaller images per s
 ./install.sh
 ```
 
-That copies the script to `~/.local/bin/folio`, installs the icon set, the application
-entry (so folio appears in *Open With* for folders and images) and the Dolphin
-right-click action **View in Folio**. It is idempotent and only rewrites the executable
+That copies the script to `~/.local/bin/kehys`, installs the icon set, the application
+entry (so kehys appears in *Open With* for folders and images) and the Dolphin
+right-click action **View in Kehys**. It is idempotent and only rewrites the executable
 path in the `.desktop` files.
 
 Requirements: **Python 3.10+**, **Pillow**, and ideally a **Chromium-based browser**.
 Pillow is what makes the whole idea work: without it every image is laid out as 3:2 and
-folio says so on startup. folio serves the folder on loopback and drives a Chromium
-`--app` window with its own cached profile (`~/.cache/folio/chrome`, kept so repeat opens
+kehys says so on startup. kehys serves the folder on loopback and drives a Chromium
+`--app` window with its own cached profile (`~/.cache/kehys/chrome`, kept so repeat opens
 are fast), so it never touches your everyday browser; if no Chromium-family binary is
 found it falls back to `webbrowser.open`. On KDE Wayland it also raises the app you click
 through to via KWin scripting; elsewhere that step is skipped.
@@ -63,14 +63,18 @@ through to via KWin scripting; elsewhere that step is skipped.
 | click a metadata strip | copy the prompt (shift-click: the raw text) |
 | click an image | open it in your default image app |
 | `o` | open this page's first image |
+| `y` / `Y` | copy the path / the filename of this page's first image |
+| `g` | overview grid of thumbnails (arrows move, `Enter` opens, `g`/`Esc` closes) |
+| `s` | sort the folder live: name → mtime → size |
 | `f` / `Esc` | fullscreen on / off (`Esc` is the browser's own fullscreen exit) |
 | `h` | info line: auto (small windows) / always / never |
 | `z` | pixelated resampling for pixel art |
 | `i` | re-flash the status line |
+| `?` | the key sheet (every binding, on screen) |
 | `q` | quit |
 
 `z` only changes how the browser samples the bitmap. If you are looking at large pixel
-art, pass `--shrink 0`: folio downscales anything past 2600 px before sending it, and no
+art, pass `--shrink 0`: kehys downscales anything past 2600 px before sending it, and no
 CSS can undo that.
 
 ## Metadata
@@ -93,7 +97,7 @@ means bigger pictures, fewer per page. The info line reports the new page count 
 appear in the top-left corner only when the window is not big (≤ 2100 × 1250 CSS px), and
 never in fullscreen. On a large screen the pictures get the whole frame.
 
-**Generated images are read properly.** folio reads every text blob an image carries and
+**Generated images are read properly.** kehys reads every text blob an image carries and
 works out what it is: ComfyUI's graph (positive/negative through the sampler's links, the
 checkpoint found through LoRA chains, sampler, scheduler, steps, cfg, latent size, seed,
 LoRA count), Automatic1111's `parameters` block, or A1111's Exif UserComment for JPEG/WebP.
@@ -120,13 +124,14 @@ A file the image library cannot open says so rather than inventing a pixel size.
 | `--no-open` | serve and print the URL, do not open a window |
 | `--idle N` | exit after N idle seconds with no viewer (default 45, `0` = never) |
 | `--list` | print the resolved file list and exit (`*` marks the start image) |
+| `--version` | print the version and exit |
 
 Videos in the folder are skipped and counted. When you open a single image, that image
 is outlined so you can see where you came in.
 
 ## Settings
 
-Six preferences are remembered in `~/.config/folio/settings.json`, saved the moment you
+Six preferences are remembered in `~/.config/kehys/settings.json`, saved the moment you
 change them and read back at startup. `settings.example.json` in the repo is the same shape
 with the defaults, if you would rather write the file by hand before the first run.
 
@@ -148,7 +153,7 @@ return to the defaults. Values are clamped on the way in, so a hand-edited `0.1`
 
 Opening a folder does not size it up front. Names come from one directory read;
 dimensions stream in as pages need them, in chunks, with a 16-thread reader, a persistent
-cache (`~/.cache/folio/dims.sqlite`) and a background sweep that keeps paging paid for.
+cache (`~/.cache/kehys/dims.sqlite`) and a background sweep that keeps paging paid for.
 
 Measured on the author's box, 2 532 images on an sshfs mount: the page is painted in
 **165 ms** with a warm cache (322 ms cold), and the whole folder finishes sizing in 1–8 s
@@ -164,13 +169,14 @@ page is re-laid instead of silently keeping the old aspect ratio.
 
 - **Prior art.** Comic readers have shown one wide page or two portrait pages since
   Comix/MComix, and the "justified layout" maths (equal-height rows, native aspect, no
-  cropping) is everywhere from Flickr to every gallery plugin. folio's own bit is small:
+  cropping) is everywhere from Flickr to every gallery plugin. kehys's own bit is small:
   making the screen-fill ratio the objective and the image count the variable, then
   paging that. If you know MComix, think of this as that heuristic opened up from {1,2}
   to {1..6} for ordinary photo folders.
-- **The name.** `folio` is taken on PyPI, npm and in the AUR, and there are several
-  photo-gallery repos using it. This is a personal tool; if it is ever published, the
-  name goes first. (The research behind that claim is in `docs/`.)
+- **The name.** `kehys` is Finnish for *frame*, and it was checked before committing to it:
+  free on PyPI, npm, crates.io and the AUR as of 2026-12-13. The project was called `folio`
+  until then, which was taken in all four places — hence the rename. (The prior-art research
+  in `docs/` was written under the old name and says so.)
 - **The window is a browser.** That is the price for responsive packing with no GUI
   toolkit dependency, and it means no renderer that is not a browser.
 - **The server** binds 127.0.0.1 (ephemeral port by default), refuses a non-loopback
@@ -201,7 +207,7 @@ to the viewer URL or the pagehide beacon shuts the server down mid-test.
 
 ## Cache
 
-`~/.cache/folio/dims.sqlite` holds path → (w, h, size). Delete it to force a full
+`~/.cache/kehys/dims.sqlite` holds path → (w, h, size). Delete it to force a full
 re-measure. That is rarely needed now that the size is stamped, but it is harmless.
 
 ## License

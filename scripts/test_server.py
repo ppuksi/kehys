@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test of the folio server, no browser needed.
+"""End-to-end test of the kehys server, no browser needed.
 
 Covers the things that would otherwise be discovered by a user: dimensions streaming,
 the repair of a re-exported image (the cache's size stamp), the metadata payload, and
@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw
 from PIL.PngImagePlugin import PngInfo
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FOLIO = os.path.join(HERE, "folio")
+KEHYS = os.path.join(HERE, "kehys")
 fails: list[str] = []
 
 # The generation metadata ComfyUI writes: an API graph keyed by node id, with the
@@ -44,7 +44,7 @@ COMFY_GRAPH = {
 }
 
 
-def check(label, cond, detail=""):
+def check(label, cond, detail: object = ""):
     print(("PASS  " if cond else "FAIL  ") + label + ("" if cond else f"   [{detail}]"))
     if not cond:
         fails.append(label)
@@ -53,7 +53,7 @@ def check(label, cond, detail=""):
 def call(url, method="GET", token=None, body=None):
     req = urllib.request.Request(url, method=method, data=body)
     if token:
-        req.add_header("X-Folio-Token", token)
+        req.add_header("X-Kehys-Token", token)
     if body is not None:
         req.add_header("Content-Type", "application/json")
     try:
@@ -64,11 +64,11 @@ def call(url, method="GET", token=None, body=None):
 
 
 def main() -> int:
-    if not os.path.exists(FOLIO):
-        print(f"no folio binary next to the tests ({FOLIO})")
+    if not os.path.exists(KEHYS):
+        print(f"no kehys binary next to the tests ({KEHYS})")
         return 2
 
-    tmp = tempfile.mkdtemp(prefix="folio-test-")
+    tmp = tempfile.mkdtemp(prefix="kehys-test-")
     wide = os.path.join(tmp, "a_wide.jpg")
     tall = os.path.join(tmp, "b_tall.jpg")
     Image.new("RGB", (1600, 900), (30, 40, 50)).save(wide, quality=85)
@@ -102,7 +102,7 @@ def main() -> int:
     note.add_text("Description", "hand-written note about the plate: plate 12, second state")
     odd.save(os.path.join(tmp, "g_note.png"), pnginfo=note)
 
-    proc = subprocess.Popen([sys.executable, FOLIO, "--no-open", "--idle", "60", tmp],
+    proc = subprocess.Popen([sys.executable, KEHYS, "--no-open", "--idle", "60", tmp],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             env={**os.environ,
                                  "XDG_CACHE_HOME": os.path.join(tmp, "cache"),
@@ -176,6 +176,40 @@ def main() -> int:
             status, _ = call(base + "api/prompt?i=99")
             check("prompt route bounds-checks the index", status == 400, status)
 
+            # Overview thumbnails: small, valid images, bounds-checked.
+            status, body = call(base + "thumb/0")
+            check("thumbnail is served", status == 200 and body[:2] == b"\xff\xd8", status)
+            check("thumbnail is small",
+                  len(body) < os.path.getsize(os.path.join(tmp, "a_wide.jpg")), len(body))
+            status, _ = call(base + "thumb/99")
+            check("thumbnail route bounds-checks the index", status == 400, status)
+
+            # Live re-sort: order changes, everything index-keyed survives.
+            status, _ = call(base + "api/sort", method="POST",
+                             body=json.dumps({"by": "size"}).encode())
+            check("sort refuses a request without the token", status == 403, status)
+            status, _ = call(base + "api/sort", method="POST", token=manifest.get("token"),
+                             body=json.dumps({"by": "colour"}).encode())
+            check("sort rejects an unknown key", status == 400, status)
+            status, body = call(base + "api/sort", method="POST", token=manifest.get("token"),
+                                body=json.dumps({"by": "size"}).encode())
+            check("sort accepts a real key", status == 200, status)
+            status, body = call(base + "api/list")
+            man3 = json.loads(body) if status == 200 else {}
+            smallest = min((f for f in os.listdir(tmp) if f.endswith((".jpg", ".png"))),
+                           key=lambda f: os.path.getsize(os.path.join(tmp, f)))
+            check("the folder is now ordered by size",
+                  man3.get("files", [""])[0] == smallest,
+                  f"{man3.get('files', [''])[0]} vs {smallest}")
+            status, body = call(base + "api/dims?s=0&n=3")
+            check("dimensions still work after a re-sort", status == 200, status)
+            # put the folder back in name order: the checks below use fixed indices
+            status, _ = call(base + "api/sort", method="POST", token=manifest.get("token"),
+                             body=json.dumps({"by": "name"}).encode())
+            status, body = call(base + "api/list")
+            check("sorting back to name restores the original order",
+                  json.loads(body).get("files", [""])[0] == "a_wide.jpg", status)
+
             # Remembered settings: the knobs must survive a save and come back clamped.
             status, body = call(base + "api/settings")
             first = json.loads(body) if status == 200 else {}
@@ -219,7 +253,7 @@ def main() -> int:
                              token=manifest.get("token"), body=b"not json")
             check("settings reject a broken body", status == 400, status)
             check("settings land in a file",
-                  os.path.exists(os.path.join(tmp, "config", "folio", "settings.json")))
+                  os.path.exists(os.path.join(tmp, "config", "kehys", "settings.json")))
 
             # A1111 written into Exif UserComment (the JPEG/WebP path), with JSON debris in
             # the tail: read the fields, drop the debris.

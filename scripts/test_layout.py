@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Extract the layout JS from folio and assert the packing rules in node.
+"""Extract the layout JS from kehys and assert the packing rules in node.
 
-Reads the folio right next to this script, so the test can never drift from the tool.
+Reads the kehys right next to this script, so the test can never drift from the tool.
 """
 import os
 import pathlib
@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = pathlib.Path(os.path.join(HERE, "folio"))
+SRC = pathlib.Path(os.path.join(HERE, "kehys"))
 src = SRC.read_text()
 start = src.index("function layoutPage(")
 end = src.index("/* ---------------------------------------------------------------- viewer --")

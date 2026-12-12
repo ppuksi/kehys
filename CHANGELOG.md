@@ -1,7 +1,30 @@
 # Changelog
 
-Versions are dated; folio is a personal tool and does not follow a release cadence.
+Versions are dated; kehys is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
+
+## 0.15 — 2026-12-13
+
+**Renamed to `kehys`** (Finnish for *frame*). `folio` was taken on PyPI, npm, crates.io and in
+the AUR by unrelated projects, so it could never be published; `kehys` was free in all four
+on 2026-12-13. The cache and config directories, the desktop entries, the icon and the token
+header (`X-Kehys-Token`) moved with it; `folio` stays as a symlink so the old habit still works.
+Changelog entries below this line say `folio` because that is what it was called then.
+
+**Added** — four keys, and no more:
+- `g` — overview of the folder as thumbnails, one screenful at a time (8 × 5), arrows move,
+  `Enter` jumps, `g`/`Esc` closes. Served by `GET /thumb/N`: 200 px longest edge, JPEG (PNG
+  where there is alpha), 96-entry memory cache. The full bitmaps are a megabyte each, which is
+  40 MB for one screen of grid — hence a thumbnail route rather than reusing `/img`.
+- `?` — the key sheet, generated from one table so it cannot drift from the code.
+- `y` / `Y` — copy the path / the filename of the page's first image.
+- `s` — re-sort the folder live (name → mtime → size) through `POST /api/sort`, token-gated;
+  the page reloads the manifest and re-flows at the top. Not remembered: a folder's own order
+  is the honest default.
+
+**Why only these four.** The point is a small tool that does one thing. Everything added here
+answers a question the viewer already raised (which file is this, where am I in the folder,
+what can I press) rather than inventing a new mode.
 
 ## 0.14 — 2026-12-13
 
@@ -31,7 +54,7 @@ Semantic-ish: `0.x` while the page rule can still change.
 
 **Added**
 - Settings save themselves: fill, per screen and text size go to
-  `~/.config/folio/settings.json` (atomic write) the moment they change, and are restored on
+  `~/.config/kehys/settings.json` (atomic write) the moment they change, and are restored on
   the next open. Flags still win for the run that passes them.
 
 ## 0.12 — 2026-12-12
@@ -53,7 +76,7 @@ Semantic-ish: `0.x` while the page rule can still change.
 - `m` no longer loses the panels when the pointer moves: a hover only reveals its own strip
   and never clears the others while "show all" is on.
 - The strip had no prompt line whenever the file's text blob was neither a ComfyUI graph nor
-  an A1111 block, which read as a two-row box and copied nothing. folio now reads *every*
+  an A1111 block, which read as a two-row box and copied nothing. kehys now reads *every*
   text blob (including A1111's Exif UserComment in JPEG/WebP) and, for anything it cannot
   classify, still shows the opening and copies it verbatim.
 - A1111 tails full of JSON debris (`Civitai resources: [...]`) no longer print junk fields;
@@ -80,7 +103,7 @@ Semantic-ish: `0.x` while the page rule can still change.
   checks the strips and reads the clipboard back.
 
 **Fixed**
-- Dolphin's "View in Folio" failed with *"You are not authorized to execute this file"*:
+- Dolphin's "View in Kehys" failed with *"You are not authorized to execute this file"*:
   Plasma 6 runs service menus through KIO, which refuses a `.desktop` that is not itself
   executable. `install.sh` now `chmod 755`s it.
 
@@ -102,7 +125,7 @@ The first pass that survived an independent audit. Everything before this is his
   the page, so a re-exported crop does not keep the old aspect ratio.
 - `/img` revalidates with an ETag instead of a one-hour cache.
 - Formats Chromium cannot decode (TIFF, HEIC, JXL) are transcoded with the right MIME.
-- Desktop integration: icon set, app entry, Dolphin "View in Folio" service menu,
+- Desktop integration: icon set, app entry, Dolphin "View in Kehys" service menu,
   `install.sh` (idempotent, checks assets first).
 - Test suite in `scripts/`: layout rule, 20 server assertions, live DOM geometry,
   first-paint timing, anchor stability, metadata panel.

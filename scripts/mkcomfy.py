@@ -1,7 +1,7 @@
 """Make PNGs carrying ComfyUI-style metadata, the way ComfyUI saves them.
 
 ComfyUI writes two PNG text chunks: 'prompt' (the API graph, JSON keyed by node id) and
-'workflow' (the UI graph). This reproduces both so folio's reader can be tested without
+'workflow' (the UI graph). This reproduces both so kehys's reader can be tested without
 a generator in the loop.
 """
 import json

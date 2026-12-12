@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-folio — aspect-aware, keyboard-paginated image viewer.
+kehys — aspect-aware, keyboard-paginated image viewer.
 
-Instead of a uniform thumbnail grid or one-image-at-a-time, folio fills each
+Instead of a uniform thumbnail grid or one-image-at-a-time, kehys fills each
 *screen* with as many images as fit pleasantly for their aspect ratio: two
 square/blocky images, three tall ones, five filmstrip-wide ones -- decided per
 page from real image dimensions, never a fixed cell size.
 
-  folio ~/Pictures/some-folder        # arrow keys page through it
-  folio photo.jpg                     # the photo's folder, opened at that photo
-  folio -n 4 -r ~/Pictures            # cap 4 per screen, recursive
-  folio --files-only a.jpg b.jpg      # exactly these files, no folder scan
+  kehys ~/Pictures/some-folder        # arrow keys page through it
+  kehys photo.jpg                     # the photo's folder, opened at that photo
+  kehys -n 4 -r ~/Pictures            # cap 4 per screen, recursive
+  kehys --files-only a.jpg b.jpg      # exactly these files, no folder scan
 
 Keys:  -> / <- / space / PgUp / PgDn  page      Home / End  first / last
        f  fullscreen     Esc  leave fullscreen     1..9  max images per screen
@@ -88,6 +88,19 @@ def to_path(p: str) -> str:
     return os.path.abspath(os.path.expanduser(p))
 
 
+def sort_files(paths: list[str], sort_mode: str) -> list[str]:
+    """One place that knows what "sorted" means, for the CLI and for the live `s` key."""
+    out = list(paths)
+    if sort_mode == "mtime":
+        out.sort(key=lambda f: (os.path.getmtime(f), natural_key(os.path.basename(f))))
+    elif sort_mode == "size":
+        out.sort(key=os.path.getsize)
+    else:
+        out.sort(key=lambda f: (natural_key(os.path.dirname(f)),
+                                natural_key(os.path.basename(f))))
+    return out
+
+
 def collect(paths: list[str], recursive: bool, sort_mode: str) -> tuple[list[str], int]:
     """Resolve arguments to image files. Returns (files, videos_skipped)."""
     files: list[str] = []
@@ -133,14 +146,7 @@ def collect(paths: list[str], recursive: bool, sort_mode: str) -> tuple[list[str
             seen.add(f)
             out.append(f)
 
-    if sort_mode == "mtime":
-        out.sort(key=lambda f: (os.path.getmtime(f), natural_key(os.path.basename(f))))
-    elif sort_mode == "size":
-        out.sort(key=os.path.getsize)
-    else:
-        out.sort(key=lambda f: (natural_key(os.path.dirname(f)),
-                                natural_key(os.path.basename(f))))
-    return out, skipped
+    return sort_files(out, sort_mode), skipped
 
 
 def dimensions(path: str) -> tuple[int, int]:
@@ -434,14 +440,14 @@ def open_external(target: str, opener: str = "") -> str:
     return " ".join(shlex.quote(c) for c in cmd)
 
 
-RAISE_JS = """// folio: bring the window for the file we just opened to the front
+RAISE_JS = """// kehys: bring the window for the file we just opened to the front
 const needle = %(needle)s;
 for (const w of workspace.windowList()) {
   const cap = (w.caption || "").toLowerCase();
   if (cap.indexOf(needle) >= 0) {
     w.minimized = false;
     workspace.activeWindow = w;
-    print("folio raised " + w.caption);
+    print("kehys raised " + w.caption);
   }
 }
 """
@@ -455,7 +461,7 @@ def raise_window(needle: str, delay: float = 1.3) -> None:
     """
     if not os.environ.get("WAYLAND_DISPLAY") or not shutil.which("qdbus6"):
         return
-    path = os.path.join(tempfile.gettempdir(), f"folio-raise-{os.getpid()}.js")
+    path = os.path.join(tempfile.gettempdir(), f"kehys-raise-{os.getpid()}.js")
     try:
         with open(path, "w") as fh:
             fh.write(RAISE_JS % {"needle": json.dumps(needle.lower())})
@@ -493,7 +499,7 @@ class DimStore:
     image, which over sshfs is one round trip per file), so they are cached on disk
     and reused without a stat. The size is stored alongside so an image that is
     re-exported over itself can be detected and re-measured instead of silently
-    keeping the old aspect ratio. Delete ~/.cache/folio/dims.sqlite to force a
+    keeping the old aspect ratio. Delete ~/.cache/kehys/dims.sqlite to force a
     full rebuild.
     """
 
@@ -556,6 +562,7 @@ class DimStore:
         self.conn = None
 
 
+VERSION = "0.15"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -563,7 +570,7 @@ HUD_MODES = ("auto", "always", "never")
 
 def settings_path() -> str:
     root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return os.path.join(root, "folio", "settings.json")
+    return os.path.join(root, "kehys", "settings.json")
 
 
 def clamp_settings(values: dict) -> dict:
@@ -627,12 +634,13 @@ class State:
         self._cache: "OrderedDict[int, tuple[bytes, str]]" = OrderedDict()
         self._meta: dict[int, dict] = {}
         self._prompts: OrderedDict[int, str] = OrderedDict()
+        self._thumbs: OrderedDict[int, tuple[bytes, str]] = OrderedDict()
         self.token = secrets.token_urlsafe(18)             # mutating routes need it
         self.settings = load_settings()
         self.meta_scale = self.settings["metaScale"]
         self._lock = threading.Lock()
         cache_root = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-        self.store = DimStore(os.path.join(cache_root, "folio", "dims.sqlite"))
+        self.store = DimStore(os.path.join(cache_root, "kehys", "dims.sqlite"))
         self.pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="dims")
         self.httpd: ThreadingHTTPServer | None = None
 
@@ -798,6 +806,42 @@ class State:
                 self._cache.popitem(last=False)
         return data, mime
 
+    def thumb(self, idx: int, edge: int = 200) -> tuple[bytes, str]:
+        """A small square-ish JPEG for the overview grid: the full payload would be
+        a megabyte per cell, and a grid of forty of those is not a viewer."""
+        with self._lock:
+            if idx in self._thumbs:
+                self._thumbs.move_to_end(idx)
+                return self._thumbs[idx]
+        from PIL import Image, ImageOps
+        with Image.open(self.files[idx]) as im:
+            im = ImageOps.exif_transpose(im)
+            im.thumbnail((edge, edge), Image.LANCZOS)
+            buf = io.BytesIO()
+            if im.mode in ("RGBA", "LA", "P"):
+                im.convert("RGBA").save(buf, "PNG", optimize=True)
+                data, mime = buf.getvalue(), "image/png"
+            else:
+                im.convert("RGB").save(buf, "JPEG", quality=80)
+                data, mime = buf.getvalue(), "image/jpeg"
+        with self._lock:
+            self._thumbs[idx] = (data, mime)
+            while len(self._thumbs) > 96:          # one grid screen plus a margin
+                self._thumbs.popitem(last=False)
+        return data, mime
+
+    def resort(self, sort_mode: str) -> int:
+        """Re-order the folder while it is open (`s`). Everything keyed by index goes."""
+        self.files = sort_files(self.files, sort_mode)
+        with self._lock:
+            self._dims.clear()
+            self._meta.clear()
+            self._prompts.clear()
+            self._cache.clear()
+            self._thumbs.clear()
+        self.start_index = 0
+        return len(self.files)
+
     def settings_payload(self) -> dict:
         return {"minFill": self.opts.min_fill, "perPage": self.opts.per_page,
                 "metaScale": self.meta_scale, "shrink": self.opts.shrink,
@@ -829,7 +873,7 @@ class State:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "folio"
+    server_version = "kehys"
     protocol_version = "HTTP/1.1"
 
     @property
@@ -913,6 +957,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, b"ok", "text/plain")
         if path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
+        if path.startswith("/thumb/"):
+            try:
+                idx = int(unquote(path[7:]))
+                if not 0 <= idx < len(self.state.files):
+                    raise ValueError
+            except ValueError:
+                return self._send(400, b"bad index", "text/plain")
+            try:
+                data, mime = self.state.thumb(idx)
+            except Exception:
+                return self._send(404, b"no thumbnail", "text/plain")
+            return self._send(200, data, mime, cache="max-age=600")
         if path.startswith("/img/"):
             try:
                 idx = int(unquote(path[5:]))
@@ -946,7 +1002,7 @@ class Handler(BaseHTTPRequestHandler):
         web page cannot drive /open or shut the viewer down."""
         if not self._loopback_host():
             return False
-        token = self.headers.get("X-Folio-Token") or parse_qs(url.query).get("t", [""])[0]
+        token = self.headers.get("X-Kehys-Token") or parse_qs(url.query).get("t", [""])[0]
         return bool(token) and secrets.compare_digest(str(token), self.state.token)
 
     def do_POST(self):
@@ -960,6 +1016,19 @@ class Handler(BaseHTTPRequestHandler):
                 body = self.rfile.read(length)
         except Exception:
             body = b""
+        if path == "/api/sort":
+            if not self._authorised(url):
+                return self._send(403, b"bad token", "text/plain")
+            try:
+                incoming = json.loads(body or b"{}")
+                by = str(incoming.get("by", "name"))
+                if by not in ("name", "mtime", "size"):
+                    raise ValueError
+            except ValueError:
+                return self._send(400, b"bad sort key", "text/plain")
+            total = self.state.resort(by)
+            return self._send(200, json.dumps({"by": by, "total": total}).encode(),
+                              "application/json")
         if path == "/api/settings":
             if not self._authorised(url):
                 return self._send(403, b"bad token", "text/plain")
@@ -991,7 +1060,7 @@ class Handler(BaseHTTPRequestHandler):
             if not os.path.exists(target):
                 return self._send(404, b"file is gone", "text/plain")
             cmd = open_external(target, self.state.opts.opener)
-            print(f"folio: opened {os.path.basename(target)} via {cmd}")
+            print(f"kehys: opened {os.path.basename(target)} via {cmd}")
             body = json.dumps({"file": os.path.basename(target), "cmd": cmd}).encode()
             return self._send(200, body, "application/json")
         self._send(404, b"not found", "text/plain")
@@ -1016,7 +1085,7 @@ PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>folio</title>
+<title>kehys</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23101216'/%3E%3Crect x='4' y='9' width='12' height='14' rx='2' fill='%235aa9ff'/%3E%3Crect x='18' y='9' width='5' height='14' rx='2' fill='%234180f0'/%3E%3Crect x='25' y='9' width='4' height='14' rx='2' fill='%233360c0'/%3E%3C/svg%3E">
 <style>
   :root { --bg:#0b0b0c; --fg:#f2f2f3; --dim:#8b8b92; --accent:#5aa9ff; --gap:8px; }
@@ -1065,11 +1134,33 @@ PAGE = r"""<!doctype html>
   .cell .meta .pr.empty { display:none; }
   #empty { position:fixed; inset:0; display:none; align-items:center; justify-content:center;
            color:var(--dim); font-size:14px; }
+  #grid { position:fixed; inset:0; display:none; padding:14px; gap:8px;
+          background:rgba(8,9,12,.97);
+          grid-template-columns:repeat(8, 1fr); grid-auto-rows:1fr; }
+  #grid.on { display:grid; }
+  #grid .gcell { position:relative; display:flex; align-items:center; justify-content:center;
+                 background:#12131a; border-radius:4px; overflow:hidden; cursor:pointer; }
+  #grid .gcell img { max-width:100%; max-height:100%; object-fit:contain; }
+  #grid .gcell span { position:absolute; left:5px; bottom:3px; font-size:10px; color:#c9d2e0;
+                      text-shadow:0 1px 2px #000; pointer-events:none; }
+  #grid .gcell.sel { outline:2px solid var(--accent); outline-offset:-2px; }
+  #help { position:fixed; inset:0; display:none; align-items:center; justify-content:center;
+          background:rgba(6,7,10,.94); }
+  #help.on { display:flex; }
+  #help .sheet { border:1px solid rgba(255,255,255,.12); border-radius:10px; padding:16px 22px;
+                 background:rgba(18,20,26,.97); box-shadow:0 10px 40px rgba(0,0,0,.6); }
+  #help table { border-collapse:collapse; font-size:14px; }
+  #help td { padding:2px 14px; vertical-align:top; }
+  #help td:first-child { text-align:right; color:var(--dim); white-space:nowrap; }
+  #help kbd { background:#1b1e26; border:1px solid #2c313d; border-radius:4px; padding:1px 6px;
+              font:inherit; color:#e8eef8; }
 </style>
 </head>
 <body>
 <div id="stage"></div>
 <div id="empty">no images here</div>
+<div id="grid"></div>
+<div id="help"><div class="sheet"><table><tbody id="helptable"></tbody></table></div></div>
 <div id="hud"></div>
 <div id="hint"></div>
 <div id="bar"></div>
@@ -1165,6 +1256,8 @@ const state = {
   token: "",                    // required for the mutating routes
   metaCache: new Map(),
   verified: new Set(),
+  grid: false, gridStart: 0, gridSel: 0,     // the "g" overview
+  sortBy: "name", help: false,
 };
 const CHUNK = 64;             // dimensions fetched per request
 const SWEEP_MAX = 4096;       // keep sizing the folder this far ahead of the page
@@ -1256,7 +1349,7 @@ function saveSettings() {
     if (!state.token) return;
     fetch("/api/settings", {
       method: "POST",
-      headers: { "X-Folio-Token": state.token, "Content-Type": "application/json" },
+      headers: { "X-Kehys-Token": state.token, "Content-Type": "application/json" },
       body: JSON.stringify({ minFill: state.minFill, perPage: state.maxPer,
                              metaScale: state.metaScale, hud: state.hudMode }),
     }).catch(() => {});
@@ -1357,6 +1450,160 @@ async function copyPrompt(cell, raw) {
   if (!text) { showHint("nothing to copy here", 1400); return; }
   const ok = await copyText(text);
   showHint(ok ? (raw ? "raw prompt JSON copied" : "prompt copied") : "clipboard refused", 1500);
+}
+
+/* ------------------------------------------------------------- overview -- */
+
+const GRID_COLS = 8;
+const GRID_N = GRID_COLS * 5;        // one screenful of thumbnails at a time
+
+function gridBlock(start) {
+  return Math.max(0, Math.floor(start / GRID_N) * GRID_N);
+}
+
+function renderGrid() {
+  const grid = document.getElementById("grid");
+  const end = Math.min(state.gridStart + GRID_N, state.total);
+  const parts = [];
+  for (let i = state.gridStart; i < end; i++) {
+    parts.push(`<div class="gcell${i === state.gridSel ? " sel" : ""}" data-i="${i}">` +
+               `<img loading="lazy" src="/thumb/${i}" alt=""><span>${i + 1}</span></div>`);
+  }
+  grid.innerHTML = parts.join("");
+  for (const cell of grid.querySelectorAll(".gcell")) {
+    cell.addEventListener("click", () => jumpTo(parseInt(cell.dataset.i, 10)));
+  }
+  const sel = grid.querySelector(".gcell.sel");
+  if (sel) sel.scrollIntoView({ block: "nearest" });
+}
+
+function openGrid() {
+  if (!state.total) return;
+  const anchor = state.pages[state.page] ? state.pages[state.page].start : state.startIdx;
+  state.gridStart = gridBlock(anchor);
+  state.gridSel = anchor;
+  state.grid = true;
+  metaAll = false;
+  for (const cell of cellsOnPage()) {
+    const box = cell.querySelector(".meta");
+    if (box) box.classList.remove("on");
+  }
+  document.getElementById("grid").classList.add("on");
+  renderGrid();
+  showHint("overview: arrows move, Enter opens, g or Esc closes", 2200);
+}
+
+function closeGrid() {
+  state.grid = false;
+  document.getElementById("grid").classList.remove("on");
+}
+
+function moveGridSel(delta) {
+  const next = Math.min(state.total - 1, Math.max(0, state.gridSel + delta));
+  state.gridSel = next;
+  const block = gridBlock(next);
+  if (block !== state.gridStart) {
+    state.gridStart = block;
+    renderGrid();
+    return;
+  }
+  for (const cell of document.querySelectorAll("#grid .gcell")) {
+    cell.classList.toggle("sel", parseInt(cell.dataset.i, 10) === next);
+  }
+}
+
+async function jumpTo(idx) {
+  closeGrid();
+  state.startIdx = idx;
+  state.lo = idx;
+  state.hi = idx;
+  state.dims = [];
+  state.pages = [];
+  state.verified.clear();
+  await ensureRange(idx, Math.max(24, state.maxPer * 4));
+  if (state.hi === state.lo) {          // nothing readable there: fall back to the top
+    state.lo = 0;
+    state.hi = 0;
+    await ensureRange(0, 24);
+  }
+  reflow(idx);
+}
+
+/* ---------------------------------------------------------------- help -- */
+
+const KEY_SHEET = [
+  ["→ ← space PgUp PgDn n p", "page (also the wheel, or a click on the background)"],
+  ["Home End", "first / last page"],
+  ["↑ ↓", "layout fill: bigger pictures ↔ more of them"],
+  ["[ ]", "same as ↑ ↓"],
+  ["1-9", "max images on one screen"],
+  ["m", "metadata strips for the whole page"],
+  ["m + ↑ ↓", "metadata text size"],
+  ["click a strip", "copy the prompt (shift: the raw text)"],
+  ["click an image", "open it in your viewer"],
+  ["o", "open this page's first image"],
+  ["y  Y", "copy the path / the filename"],
+  ["g", "overview grid of the folder"],
+  ["s", "sort: name → mtime → size"],
+  ["h", "info line: auto / always / never"],
+  ["f  Esc", "fullscreen on / off"],
+  ["z", "pixelated resampling (pixel art)"],
+  ["i", "re-flash the info line"],
+  ["?", "this sheet"],
+  ["q", "quit"],
+];
+
+function renderHelp() {
+  document.getElementById("helptable").innerHTML = KEY_SHEET.map(([keys, what]) =>
+    `<tr><td>${keys.split(" ").map((k) => `<kbd>${escapeHtml(k)}</kbd>`).join(" ")}</td>` +
+    `<td>${escapeHtml(what)}</td></tr>`).join("");
+}
+
+function toggleHelp() {
+  state.help = !state.help;
+  if (state.help) renderHelp();
+  document.getElementById("help").classList.toggle("on", state.help);
+}
+
+/* -------------------------------------------------------------- actions -- */
+
+async function copyPathCell(shift) {
+  const pg = state.pages[state.page];
+  if (!pg) return;
+  const m = await fetchMeta(pg.start);
+  if (!m) return;
+  const ok = await copyText(shift ? m.name : m.path);
+  showHint(ok ? (shift ? "filename copied" : "path copied") : "clipboard refused", 1400);
+}
+
+const SORTS = ["name", "mtime", "size"];
+
+async function cycleSort() {
+  const next = SORTS[(SORTS.indexOf(state.sortBy) + 1) % SORTS.length];
+  try {
+    const r = await fetch("/api/sort", {
+      method: "POST",
+      headers: { "X-Kehys-Token": state.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ by: next }),
+    });
+    if (!r.ok) throw new Error(await r.text());
+  } catch (e) {
+    showHint("could not re-sort: " + e.message, 2000);
+    return;
+  }
+  state.sortBy = next;
+  const m = await (await fetch("/api/list")).json();
+  state.names = m.files;
+  state.total = m.total;
+  state.dims = [];
+  state.pages = [];
+  state.verified.clear();
+  state.metaCache.clear();
+  state.lo = 0;
+  state.hi = 0;
+  await ensureRange(0, Math.max(24, state.maxPer * 4));
+  reflow(0);
+  showHint("sorted by " + next, 1200);
 }
 
 function showHint(text, ms) {
@@ -1635,11 +1882,11 @@ function last() {
 
 async function quit() {
   try {
-    await fetch("/quit", { method: "POST", headers: { "X-Folio-Token": state.token } });
+    await fetch("/quit", { method: "POST", headers: { "X-Kehys-Token": state.token } });
   } catch (e) {}
   window.close();
   setTimeout(() => { document.body.innerHTML =
-    '<div style="color:#8b8b92;font:13px system-ui;padding:24px">folio closed. You can shut this tab.</div>'; }, 120);
+    '<div style="color:#8b8b92;font:13px system-ui;padding:24px">kehys closed. You can shut this tab.</div>'; }, 120);
 }
 
 function toggleFullscreen() {
@@ -1656,6 +1903,21 @@ window.addEventListener("keyup", (e) => {
 window.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;   // Ctrl+Q belongs to the browser
   const k = e.key;
+  if (state.grid) {                    // the overview owns the keyboard while it is up
+    if (k === "ArrowRight") { e.preventDefault(); moveGridSel(1); }
+    else if (k === "ArrowLeft") { e.preventDefault(); moveGridSel(-1); }
+    else if (k === "ArrowDown") { e.preventDefault(); moveGridSel(GRID_COLS); }
+    else if (k === "ArrowUp") { e.preventDefault(); moveGridSel(-GRID_COLS); }
+    else if (k === "Enter" || k === " ") { e.preventDefault(); jumpTo(state.gridSel); }
+    else if (k === "g" || k === "Escape") { e.preventDefault(); closeGrid(); }
+    else if (k === "q") { e.preventDefault(); if (state.token) quit(); }
+    return;
+  }
+  if (k === "?") { e.preventDefault(); toggleHelp(); return; }
+  if (k === "Escape" && state.help) { e.preventDefault(); toggleHelp(); return; }
+  if (k === "g") { e.preventDefault(); openGrid(); return; }
+  if (k === "y" || k === "Y") { e.preventDefault(); copyPathCell(e.shiftKey); return; }
+  if (k === "s") { e.preventDefault(); cycleSort(); return; }
   if (k === "m" || k === "M") {
     e.preventDefault();
     mHeld = true;                    // held M is a modifier, not a repeat-fire
@@ -1718,7 +1980,7 @@ async function openExternal(idx) {
   try {
     const r = await fetch("/open/" + idx, {
       method: "POST",
-      headers: { "X-Folio-Token": state.token },
+      headers: { "X-Kehys-Token": state.token },
     });
     if (!r.ok) throw new Error(await r.text());
     const j = await r.json();
@@ -1768,7 +2030,7 @@ fetch("/api/list").then((r) => r.json()).then(async (m) => {
     document.documentElement.style.setProperty("--mscale", state.metaScale);
   }
   state.title = m.title;
-  document.title = "folio — " + m.title;
+  document.title = "kehys — " + m.title;
   state.lo = state.startIdx;
   state.hi = state.startIdx;
   showHint("←  →  page   ·   ↑ ↓ layout fill   ·   hold m + ↑ ↓ text size   ·   " +
@@ -1833,19 +2095,19 @@ def open_viewer(state: "State", opts, url: str) -> None:
         return
 
     cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    profile = os.path.join(cache, "folio", "chrome")
+    profile = os.path.join(cache, "kehys", "chrome")
     os.makedirs(profile, exist_ok=True)
 
     t0 = time.monotonic()
     spawn_viewer(cmd, url, profile)
-    print(f"folio: opened with {cmd}")
+    print(f"kehys: opened with {cmd}")
 
     # A browser that dies on launch is nearly always a stale single-instance lock
     # left behind by a killed viewer window: no page ever checks in. Clear the
     # lock files and try once more before telling the operator to open the URL.
     if wait_for_client(state, t0, 12.0):
         return
-    print("folio: no viewer window checked in; clearing browser state and retrying",
+    print("kehys: no viewer window checked in; clearing browser state and retrying",
           file=sys.stderr)
     for name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
         try:
@@ -1855,14 +2117,16 @@ def open_viewer(state: "State", opts, url: str) -> None:
     t0 = time.monotonic()
     spawn_viewer(cmd, url, profile)
     if not wait_for_client(state, t0, 12.0):
-        print(f"folio: still no viewer window - open {url} manually", file=sys.stderr)
+        print(f"kehys: still no viewer window - open {url} manually", file=sys.stderr)
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
-        prog="folio",
+        prog="kehys",
         description="Aspect-aware, keyboard-paginated image viewer (packs 2 blocky "
                     "or 3 tall images per screen, then pages with the arrow keys).")
+    ap.add_argument("--version", action="version", version=f"kehys {VERSION}",
+                    help="print the version and exit")
     ap.add_argument("paths", nargs="*", default=["."],
                     help="folder, or an image file (its whole folder opens at that image)")
     ap.add_argument("-n", "--per-page", type=int, default=None, choices=range(1, 10),
@@ -1907,7 +2171,7 @@ def main(argv=None) -> int:
     try:
         import PIL  # noqa: F401
     except ImportError:
-        print("folio: Pillow is missing - image sizes cannot be read, so every page will "
+        print("kehys: Pillow is missing - image sizes cannot be read, so every page will "
               "be laid out as 3:2. Install python3-pil (or Pillow) for correct packing.",
               file=sys.stderr)
 
@@ -1934,10 +2198,10 @@ def main(argv=None) -> int:
         walked, skipped = collect(opts.paths or ["."], True, opts.sort)
         if walked:
             files, opts.recursive = walked, True
-            print("folio: no images at the top level, walking subfolders", file=sys.stderr)
+            print("kehys: no images at the top level, walking subfolders", file=sys.stderr)
     if not files:
         plural = f" ({skipped} video{'s' if skipped != 1 else ''} skipped)" if skipped else ""
-        print(f"folio: no images found{plural}", file=sys.stderr)
+        print(f"kehys: no images found{plural}", file=sys.stderr)
         return 1
     start_index = files.index(start_path) if start_path in files else 0
     if opts.list:
@@ -1952,14 +2216,14 @@ def main(argv=None) -> int:
         state.title = os.path.basename(os.path.normpath(to_path(roots[0]))) or state.title
     port = opts.port or 0
     if not 0 <= port <= 65535:
-        print(f"folio: --port must be 0-65535, not {port}", file=sys.stderr)
+        print(f"kehys: --port must be 0-65535, not {port}", file=sys.stderr)
         return 2
     # Port 0: the kernel picks a free port and binds it in the same syscall, so there
     # is no bind/close/rebind window for something else to steal it.
     try:
         httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     except OSError as exc:
-        print(f"folio: cannot listen on 127.0.0.1:{port} - {exc.strerror or exc}",
+        print(f"kehys: cannot listen on 127.0.0.1:{port} - {exc.strerror or exc}",
               file=sys.stderr)
         return 2
     port = httpd.server_address[1]
@@ -1971,7 +2235,7 @@ def main(argv=None) -> int:
     threading.Thread(target=watchdog, args=(state, opts.idle), daemon=True).start()
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
-    print(f"folio: {len(files)} image{'s' if len(files) != 1 else ''}"
+    print(f"kehys: {len(files)} image{'s' if len(files) != 1 else ''}"
           + (f", {skipped} video{'s' if skipped != 1 else ''} skipped" if skipped else "")
           + f"  ->  {url}")
     sys.stdout.flush()      # a wrapper script may be waiting for that URL
@@ -1986,7 +2250,7 @@ def main(argv=None) -> int:
         httpd.shutdown()
         httpd.server_close()
         state.store.close()
-    print("folio: closed")
+    print("kehys: closed")
     return 0
 
 

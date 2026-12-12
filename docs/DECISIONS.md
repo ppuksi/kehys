@@ -5,7 +5,7 @@ names what would overturn it.
 
 ## 1. The window is a browser
 
-**Decision.** folio serves the folder on loopback and drives a Chromium `--app` window.
+**Decision.** kehys serves the folder on loopback and drives a Chromium `--app` window.
 
 **Why.** The whole value is a reflow that reacts to real window size, real aspect ratios
 and real image decode. A GUI toolkit means Qt or GTK as a dependency plus writing the
@@ -13,9 +13,9 @@ packing twice (once for layout, once for hit-testing). CSS already does "fit thi
 crop that", and the browser's image cache is better than anything written here in a day.
 
 **Cost.** A renderer that is not a browser cannot display anything. Memory: one Chromium
-instance per run, its own profile under `~/.cache/folio/chrome`.
+instance per run, its own profile under `~/.cache/kehys/chrome`.
 
-**Would change it if**: folio had to run on a box with no Chromium and no WebKit, or had
+**Would change it if**: kehys had to run on a box with no Chromium and no WebKit, or had
 to be distributed as a self-contained binary.
 
 ## 2. Justified rows with a screen-fill objective, not a grid
@@ -50,7 +50,7 @@ becomes a real file with its own tests.
 
 ## 4. Dimension cache stamped with the file size
 
-**Decision.** `~/.cache/folio/dims.sqlite` holds `path -> (w, h, size)`. Dimensions are
+**Decision.** `~/.cache/kehys/dims.sqlite` holds `path -> (w, h, size)`. Dimensions are
 served without a stat; `/api/verify` stats the files on screen and re-measures any whose
 size moved.
 
@@ -70,28 +70,31 @@ writes, which would need the size comparison hardened into a content hash.
 **Decision.** `/quit`, `/close` and `/open/N` require HTTP POST, the per-run session token
 (header or `?t=`) and a loopback `Host`; non-loopback Host is refused on every route.
 
-**Why.** `/open/N` runs `xdg-open` on a path folio chose, which is a real capability. Any
+**Why.** `/open/N` runs `xdg-open` on a path kehys chose, which is a real capability. Any
 web page in any tab can POST to 127.0.0.1; it cannot read `/api/list` to learn the token
 (no CORS) and the Host gate stops a DNS-rebinding name from reading the file list at all.
 
 **Cost.** Scripted checks need the token from `/api/list`, and the pagehide beacon has to
 carry `?t=`. A `curl /quit` no longer works, by design.
 
-**Would change it if**: folio ever accepts a path from a request (it must not) or binds
+**Would change it if**: kehys ever accepts a path from a request (it must not) or binds
 anything but loopback (it must not).
 
 ## 6. The name
 
-**Decision.** `folio`, in `~`, with `imgrid` kept as a symlink for muscle
-memory.
+**Decision.** `kehys` (Finnish for *frame*), in `~`, with `folio` kept as a
+symlink for muscle memory — the project was `folio` until 2026-12-13, and `imgrid` before that.
 
-**Why.** The design is a folio of plates, not a grid. `imgrid` described the layout it
-deliberately is not.
+**Why.** A frame is what this is: a fixed border the pictures are fitted into, one frame at a
+time. `imgrid` described the layout it deliberately is not, and `folio` was taken on PyPI, npm,
+crates.io and in the AUR by unrelated projects, so it could never be published under that name.
 
-**Cost.** The name is taken on PyPI, npm and the AUR, and several gallery repos use it.
-Publishing would start with a rename (see `docs/RESEARCH_publish_2026-12-12.md`).
+**Cost.** A rename costs an install refresh, two data directories (`~/.cache/kehys`,
+`~/.config/kehys`) and a symlink for the old habit. Everything after this point says `kehys`,
+including the token header (`X-Kehys-Token`).
 
-**Would change it if**: it is published. Then: `platen`.
+**Would change it if**: the name turns out to collide in a registry that matters, which was
+checked first: free on PyPI, npm, crates.io and the AUR on 2026-12-13.
 
 ## 7. Image bytes: revalidate, do not cache
 
@@ -110,7 +113,7 @@ then the ETag would come from (size, mtime) read during the dims pass instead of
 ## 8. Settings are a tiny JSON file, not a config language
 
 **Decision (revised 2026-12-13, superseding "no config file").** Six preferences live in
-`~/.config/folio/settings.json`: `minFill`, `perPage`, `metaScale` (changed from the viewer
+`~/.config/kehys/settings.json`: `minFill`, `perPage`, `metaScale` (changed from the viewer
 and saved immediately), plus `shrink`, `opener` and `hud` (set-once knobs with no live key
 worth spending). Everything else stays a flag.
 
@@ -148,3 +151,35 @@ arrays) is not summarised, though it can still be copied raw.
 
 **Would change it if**: the UI-format graph has to be summarised too, which means a second
 parser and a schema per node type.
+
+## 10. The overview is a screenful, not the whole folder
+
+**Decision.** `g` shows 8 × 5 thumbnails at a time and pages through the folder in those
+blocks; it is not one scrollable wall of every picture.
+
+**Why.** A 2 532-image folder has 422 pages of pictures. A wall of 2 532 thumbnails answers
+"where am I" by replacing the thing you were looking at with a texture you cannot read, and it
+means 2 532 requests. Forty at a time is one screen, one request batch, and the arrows already
+mean "move in this direction", so the grid needs no new vocabulary.
+
+**Cost.** Getting to picture 2 000 of 2 532 takes about 50 grid screens instead of one scroll.
+The trade was made for the common case (a few dozen to a few hundred images) and accepted.
+
+**Would change it if**: paging the grid feels slow on a real folder of thousands, which would
+make a "jump to block N" input the cheaper fix than a full wall.
+
+## 11. New keys must answer a question the viewer already asks
+
+**Decision.** The four keys added in 0.15 (`g`, `?`, `y`, `s`) each resolve a question that
+arises while looking at pictures: which file is this, where am I in the folder, what can I
+press, in what order is this folder. Anything that invents a new mode of looking is refused.
+
+**Why.** Feature creep in a viewer is invisible until the keyboard is a maze and the page rule
+starts bending around features nobody asked for. The test is cheap and it is written down so
+the next idea has to pass it.
+
+**Cost.** Some genuinely nice things stay out: zoom and pan at 1:1, per-folder remembered
+position, editing, slideshow timing. Each one is a mode; each one can be another tool.
+
+**Would change it if**: a missing feature makes the tool unusable for a folder he actually
+has, which is a different bar from "would be nice".
