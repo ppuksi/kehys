@@ -8,6 +8,8 @@ Two square photos per screen, three tall portraits, five filmstrips, two stacked
 panoramas, one 19:9 wallpaper. You do not configure that, and you never tune a row
 height. That is the whole idea.
 
+![Three tall pictures on one page](docs/screenshots/01-three-tall.png)
+
 ```
 kehys ~/Pictures/2026-06            # a folder
 kehys photo.jpg                     # that folder, opened at that photo
@@ -77,6 +79,24 @@ through to via KWin scripting; elsewhere that step is skipped.
 `z` only changes how the browser samples the bitmap. If you are looking at large pixel
 art, pass `--shrink 0`: kehys downscales anything past 2600 px before sending it, and no
 CSS can undo that.
+
+## What it looks like
+
+Captured from a generated demo set (`python3 scripts/mkdemo.py`, 25 abstract plates in six
+ratios), so nothing personal is on display. Dark background, no browser chrome: that is what
+the window is.
+
+| | |
+|---|---|
+| ![Four pictures, different shapes, one page](docs/screenshots/02-mixed-page.png) | ![Two panoramas stacked](docs/screenshots/03-two-up.png) |
+| **A mixed page.** Four plates of different shapes, packed to fill the screen; nothing cropped, nothing stretched. | **Two panoramas.** When one row cannot fill the screen, two rows can. |
+| ![Thumbnail overview](docs/screenshots/05-overview.png) | ![The key sheet](docs/screenshots/06-key-sheet.png) |
+| **`g` — the overview.** One screenful of thumbnails at a time; arrows move, `Enter` opens. | **`?` — the key sheet.** Every binding, on screen, from one table. |
+
+![Metadata strips with a generation prompt](docs/screenshots/04-metadata.png)
+
+**`m` — the strips.** Size, bytes, format, and for a generated picture the recipe: model,
+sampler, steps, seed and the prompt. Click a strip to copy the prompt.
 
 ## Metadata
 
@@ -211,19 +231,22 @@ node scripts/audit_geometry.js 9333 http://127.0.0.1:PORT/?noclose   # live DOM 
 node scripts/probe_speed.js 9333 "http://127.0.0.1:PORT/?noclose"    # time to first page
 node scripts/probe_anchor.js 9333 "http://127.0.0.1:PORT/?noclose"   # stays on your picture
 node scripts/probe_meta.js 9333 "http://127.0.0.1:PORT/?noclose"     # the strips, and the copy
+python3 scripts/test_sortrace_server.py   # forced interleavings: epoch, verify, anchor
+node scripts/probe_gridblocks.js 9333 "http://127.0.0.1:PORT/?noclose"  # the overview's blocks
+node scripts/probe_sortrace.js 9333 "http://127.0.0.1:PORT/?noclose"   # late sizing answers
 python3 scripts/mktest.py [dir]        # 9 known shapes
 python3 scripts/mkcomfy.py [dir]       # PNGs carrying ComfyUI prompt data
+python3 scripts/mkdemo.py [dir]        # the abstract plates used in the screenshots
 ```
+
+`test_server.py` and `test_sortrace_server.py` both accept a path to a different binary
+(`KEHYS_BIN`, `KEHYS_SRC`), which is how the negative controls work: remove a guard, run the
+suite against the copy, and watch it fail. A test that cannot fail is decoration.
 
 The two python suites need no browser. The rest drive a headless Chromium over the
 DevTools protocol; start one with
 `google-chrome --headless=new --remote-debugging-port=9333 about:blank`. Add `?noclose`
 to the viewer URL or the pagehide beacon shuts the server down mid-test.
-
-## Cache
-
-`~/.cache/kehys/dims.sqlite` holds path → (w, h, size). Delete it to force a full
-re-measure. That is rarely needed now that the size is stamped, but it is harmless.
 
 ## License
 
