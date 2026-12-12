@@ -3,6 +3,58 @@
 Versions are dated; kehys is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.16 — 2026-12-13
+
+Fixes from Reviewer A's independent audit of 0.15 (`docs/AUDIT_0_15_2026-12-13.md`, 24 findings, most
+with a reproduction). Every number below was measured, not estimated.
+
+**The grid, properly**
+- A 16-bit greyscale file had **no thumbnail at all** (`/thumb` → 404: Pillow's `I;16` cannot be
+  resampled). It is converted to `L` first now, and the suite carries a 16-bit fixture.
+- Forty thumbnails meant **forty full-resolution decodes**: four 100 MP TIFFs peaked at 3.16 GB
+  RSS. `draft()` and `reduce()` cut the decode down before the resample.
+- `/thumb/N` was cached for ten minutes while the URL is an *index* — after `s` the grid showed
+  the old order's pictures. It revalidates with an ETag, like `/img`.
+- The wheel and the background-click were not gated by the overview: one scroll over the grid
+  paged the stage underneath, and a thumbnail click also ran the page-turn. Both handled.
+- Opening the grid **discarded the `m` pin** instead of suspending it. Restored on close.
+- `?`, `f`, `h`, `z`, `i` were dead while the grid was up. They pass through; `Home`/`End` now
+  move the selection; `y` copies the selection's path.
+- The key sheet was **not modal**: `p` paged behind it and `g` opened the grid under it, so `Esc`
+  had two things to close. It is modal, and it claims the keys before the grid does.
+- `g` pressed before the manifest landed was swallowed. It waits.
+- `Enter` / `Esc` / `,` `.` were missing from the sheet (and `,` `.` from the README): the sheet
+  called itself complete, so it now is.
+
+**The order, and answers about it**
+- A sizing pass that spanned a re-sort wrote the old files' dimensions into the cache under the
+  new indices, and into SQLite under the *new* path. `dims_range()` now carries an epoch and
+  reports nothing rather than something wrong, and stores by the path it measured.
+  `scripts/test_sortrace_server.py` proves it in-process: guard in place → 0 of 40 wrong; guard
+  removed → **31 of 40 wrong**.
+- `POST /api/sort` accepted any JSON and killed the handler thread on a list body (a dropped
+  connection instead of a 400). It validates the shape.
+- If the manifest reload after a sort failed, the labels, `y` and `/img` disagreed about which
+  file was which. The page reloads instead of lying.
+
+**Smaller, all real**
+- An unreadable picture was laid out as a **3 × 2 "pixel" image** — a 1 px cell. The placeholder
+  is now page-sized (median width, 3:2), so the cell stays a cell.
+- Opening a folder at its *first* image drew no outline: `state.startIdx && …` is falsy at 0. The
+  manifest carries `anchor`, so a folder open is not an anchor and index 0 can be.
+- `install.sh` did not create the `folio` symlink the changelog promised. It does.
+- A machine with `~/.config/folio` lost its six preferences silently. They are adopted once on
+  startup (the old file is left alone); the dimension cache at `~/.cache/folio` is left behind,
+  which costs one re-measure and is now said out loud.
+- Documentation corrected where the audit found it wrong: "animated GIF and WebP show their
+  first frame" (only above the transcode threshold), "~1 300-line file" (2 400), "one request
+  batch" (forty requests, 48 kB), and the claim that the key sheet cannot drift from the code.
+- The release number existed only in a git subject; `--version` now says 0.16.
+
+**Verified:** 60 server assertions, 68 browser checks, 9 grid-block checks, the browser and
+in-process race probes (each with a negative control), layout tests, the anchor probe, the
+geometry audit (0.068 % worst aspect error, no overflow) and 113 ms first paint.
+
 ## 0.15 — 2026-12-13
 
 **Renamed to `kehys`** (Finnish for *frame*). `folio` was taken on PyPI, npm, crates.io and in

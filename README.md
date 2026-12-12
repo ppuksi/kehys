@@ -59,6 +59,7 @@ through to via KWin scripting; elsewhere that step is skipped.
 | `↑` `↓` | raise / lower the layout fill (85 % default) |
 | `m` | metadata strips on/off (all images on the page) |
 | `m` held + `↑` `↓` | metadata text smaller / bigger (70 % default) |
+| `,` `.` | the same, smaller / bigger |
 | hover an image | its own strip, after ~0.6 s |
 | click a metadata strip | copy the prompt (shift-click: the raw text) |
 | click an image | open it in your default image app |
@@ -184,8 +185,10 @@ page is re-laid instead of silently keeping the old aspect ratio.
   bounds-checked), and the mutating routes need POST plus a per-run token, so another
   page in your browser cannot drive it.
 - **Formats.** Whatever Pillow can open can be transcoded for display, so TIFF, HEIC and
-  friends show up even though browsers cannot decode them natively. Animated GIF and
-  WebP are shown as their first frame by the browser.
+  friends show up even though browsers cannot decode them natively. Animated GIF and WebP
+  are passed through untouched while they are under the transcode threshold, so the browser
+  plays them; above it they are re-encoded and only the first frame survives. If you would
+  rather see the frame than the animation, that is what the threshold is for.
 
 ## Tests
 

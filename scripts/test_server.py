@@ -96,6 +96,11 @@ def main() -> int:
     Image.new("RGB", (832, 1216), (25, 25, 40)).save(
         os.path.join(tmp, "f_a1111.jpg"), quality=85, exif=exif)
 
+    # 16-bit greyscale: opened as I;16, which Pillow refuses to thumbnail or draft.
+    sixteen = Image.new("I;16", (800, 600))
+    sixteen.putdata([(i * 37) % 65535 for i in range(800 * 600)])
+    sixteen.save(os.path.join(tmp, "h_sixteen.png"))
+
     # A text blob that is neither a graph nor an A1111 block must still show and copy.
     odd = Image.new("RGB", (900, 900), (40, 40, 25))
     note = PngInfo()
@@ -123,7 +128,10 @@ def main() -> int:
             status, body = call(base + "api/list")
             manifest = json.loads(body) if status == 200 else {}
             check("manifest served", status == 200, status)
-            check("manifest lists the 7 files", manifest.get("total") == 7, manifest.get("total"))
+            on_disk = len([f for f in os.listdir(tmp)
+                           if f.lower().endswith((".jpg", ".png", ".webp", ".gif"))])
+            check("manifest lists every image on disk", manifest.get("total") == on_disk,
+                  f'{manifest.get("total")} vs {on_disk}')
             check("manifest carries a session token", len(manifest.get("token", "")) >= 16,
                   manifest.get("token"))
 
@@ -184,6 +192,31 @@ def main() -> int:
             status, _ = call(base + "thumb/99")
             check("thumbnail route bounds-checks the index", status == 400, status)
 
+            # A 16-bit greyscale file must still have a thumbnail (Pillow's I;16 cannot be
+            # resampled, and the first version of /thumb answered 404 for it).
+            idx16 = json.loads(call(base + "api/list")[1])["files"].index("h_sixteen.png")
+            status, body = call(base + f"thumb/{idx16}")
+            check("a 16-bit greyscale image has a thumbnail",
+                  status == 200 and body[:2] == b"\xff\xd8", f"{status} {body[:40]!r}")
+            check("and a broken file does not", call(base + "thumb/" + str(
+                  json.loads(call(base + "api/list")[1])["files"].index(
+                      "d_broken.jpg")))[0] == 404)
+
+            # /thumb is index-keyed, so it must revalidate like /img rather than cache.
+            req = urllib.request.Request(base + "thumb/0")
+            with urllib.request.urlopen(req, timeout=15) as r:
+                cache_control = r.headers.get("Cache-Control", "")
+                etag = r.headers.get("ETag", "")
+            check("a thumbnail is revalidated, not cached for ten minutes",
+                  cache_control == "no-cache" and etag.startswith('"'), cache_control)
+            req = urllib.request.Request(base + "thumb/0", headers={"If-None-Match": etag})
+            try:
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    revalidate = r.status
+            except urllib.error.HTTPError as exc:
+                revalidate = exc.code
+            check("and answers 304 to a matching validator", revalidate == 304, revalidate)
+
             # Live re-sort: order changes, everything index-keyed survives.
             status, _ = call(base + "api/sort", method="POST",
                              body=json.dumps({"by": "size"}).encode())
@@ -191,6 +224,9 @@ def main() -> int:
             status, _ = call(base + "api/sort", method="POST", token=manifest.get("token"),
                              body=json.dumps({"by": "colour"}).encode())
             check("sort rejects an unknown key", status == 400, status)
+            status, _ = call(base + "api/sort", method="POST", token=manifest.get("token"),
+                             body=json.dumps([]).encode())
+            check("sort rejects a body that is not an object", status == 400, status)
             status, body = call(base + "api/sort", method="POST", token=manifest.get("token"),
                                 body=json.dumps({"by": "size"}).encode())
             check("sort accepts a real key", status == 200, status)
@@ -211,6 +247,13 @@ def main() -> int:
                   json.loads(body).get("files", [""])[0] == "a_wide.jpg", status)
 
             # Remembered settings: the knobs must survive a save and come back clamped.
+            status, body = call(base + "api/list")
+            man2 = json.loads(body) if status == 200 else {}
+            check("the manifest carries the folder's order", man2.get("sort") in
+                  ("name", "mtime", "size"), man2.get("sort"))
+            check("a folder open is not an anchor", man2.get("anchor") is False,
+                  man2.get("anchor"))
+
             status, body = call(base + "api/settings")
             first = json.loads(body) if status == 200 else {}
             check("settings have sane defaults",

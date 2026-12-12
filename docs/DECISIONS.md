@@ -36,7 +36,7 @@ product), or a cropping grid (that is Gwenview).
 
 ## 3. One Python file, standard library, Pillow optional
 
-**Decision.** Server, page, layout and CLI live in one ~1 300-line file with the HTML/CSS/JS
+**Decision.** Server, page, layout and CLI live in one ~2 400-line file with the HTML/CSS/JS
 embedded as a string. No build step, no package, no dependencies beyond Pillow.
 
 **Why.** It has to be copyable to a laptop, runnable over sshfs, and readable in one
@@ -159,8 +159,8 @@ blocks; it is not one scrollable wall of every picture.
 
 **Why.** A 2 532-image folder has 422 pages of pictures. A wall of 2 532 thumbnails answers
 "where am I" by replacing the thing you were looking at with a texture you cannot read, and it
-means 2 532 requests. Forty at a time is one screen, one request batch, and the arrows already
-mean "move in this direction", so the grid needs no new vocabulary.
+means 2 532 requests. Forty at a time is one screen, forty small requests (48 kB measured),
+and the arrows already mean "move in this direction", so the grid needs no new vocabulary.
 
 **Cost.** Getting to picture 2 000 of 2 532 takes about 50 grid screens instead of one scroll.
 The trade was made for the common case (a few dozen to a few hundred images) and accepted.
@@ -217,5 +217,29 @@ fix proves nothing, so the control run is part of the check.
 **Cost.** One integer, one comparison, and a guard whose only symptom is a slightly longer
 wait for correct sizes.
 
+The same reasoning applies server-side, and the audit found it there too: `dims_range()` now
+carries the same epoch, so a pass that spans a re-sort reports nothing instead of answering with
+the old order's numbers, and it stores its results under the path it measured rather than under
+"whatever is at that index now".
+
 **Would change it if**: never, on this design. Any state keyed by index that can be re-ordered
 needs the same treatment.
+
+## 14. A thumbnail is decoded small, and never trusted by URL
+
+**Decision.** `/thumb/N` drafts JPEGs down to a DCT scale and `reduce()`s everything else before
+it resamples, converts 16-bit greyscale to `L` first, and revalidates with an ETag instead of
+being cached.
+
+**Why.** The grid asks for forty thumbnails at once, and the first version decoded each source at
+full resolution: four 100 MP TIFFs peaked at 3.16 GB of RSS, and forty of those is a machine that
+stops responding. Worse, a 16-bit greyscale file could not be thumbnailed at all — `I;16` has no
+resample path — so the cell was simply broken. And because `/thumb/N` is an index, a ten-minute
+cache keeps showing the previous order's pictures after `s`; the same reasoning as §7.
+
+**Cost.** `draft()`/`reduce()` give up a little fidelity that a 200 px thumbnail cannot show; the
+ETag means forty conditional requests instead of forty cached hits, which measured cheaper than
+it sounds (they are 304s with no body).
+
+**Would change it if**: the grid ever shows a magnified thumbnail, where the reduced decode would
+start to be visible.

@@ -283,6 +283,103 @@ await sleep(300);
 check("g then Esc closes it again",
       (await evaluate("document.getElementById('grid').classList.contains('on')")) === false);
 
+/* ------------------------------------------- the overview's own edges --------- */
+
+// A wheel over the overview must not page the stage underneath (it did: one scroll moved
+// the page you would see when you closed the grid).
+await key("g", "KeyG", 71);
+await sleep(700);
+const pageUnderGrid = await evaluate("state.page");
+await send("Input.dispatchMouseEvent",
+  { type: "mouseWheel", x: 800, y: 450, deltaX: 0, deltaY: 300 });
+await sleep(700);
+check("a wheel over the overview leaves the page alone",
+      (await evaluate("state.page")) === pageUnderGrid,
+      `${pageUnderGrid} -> ${await evaluate("state.page")}`);
+check("and the overview stays open",
+      (await evaluate("document.getElementById('grid').classList.contains('on')")) === true);
+
+// Clicking a thumbnail must jump, and must not also run the background click-to-page.
+await evaluate(`(() => {
+  window.__goCalls = 0;
+  const realGo = window.go;
+  window.go = (d) => { window.__goCalls++; return realGo(d); };
+  return true;
+})()`);
+const targetCell = await evaluate(`(() => {
+  const cell = document.querySelectorAll('#grid .gcell')[3];
+  if (!cell) return null;
+  const r = cell.getBoundingClientRect();
+  return { i: parseInt(cell.dataset.i, 10), x: Math.round(r.x + r.width / 2),
+           y: Math.round(r.y + r.height / 2) };
+})()`);
+if (targetCell) {
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await send("Input.dispatchMouseEvent",
+      { type, x: targetCell.x, y: targetCell.y, button: "left", clickCount: 1 });
+  }
+  await sleep(1500);
+  check("clicking a thumbnail does not also turn a page",
+        (await evaluate("window.__goCalls")) === 0, await evaluate("window.__goCalls"));
+  check("and it lands on the clicked picture",
+        (await evaluate("state.pages[state.page] && state.pages[state.page].start")) === targetCell.i,
+        `${await evaluate("state.pages[state.page] && state.pages[state.page].start")} vs ${targetCell.i}`);
+}
+
+// Opening the overview used to discard the `m` pin instead of suspending it.
+await key("m", "KeyM", 77);
+await sleep(600);
+const pinnedBefore = await evaluate("document.querySelectorAll('.meta.on').length");
+await key("g", "KeyG", 71);
+await sleep(600);
+check("the overview clears the strips while it is up",
+      (await evaluate("document.querySelectorAll('.meta.on').length")) === 0, pinnedBefore);
+await key("g", "KeyG", 71);
+await sleep(800);
+const pinnedAfter = await evaluate("document.querySelectorAll('.meta.on').length");
+check("closing the overview restores the pinned strips",
+      pinnedBefore > 0 && pinnedAfter === pinnedBefore, `${pinnedBefore} -> ${pinnedAfter}`);
+await key("m", "KeyM", 77);
+await sleep(400);
+
+// An unmeasurable file used to be laid out as a 3 x 2 "pixel" image: a 1 px cell.
+const nudgeCell = await evaluate(`(() => {
+  const keep = state.dims[0];
+  const anchor = state.pages[state.page] ? state.pages[state.page].start : 0;
+  state.dims[0] = { ...placeholderDims(), guess: true };
+  reflow(anchor);
+  const cell = document.querySelector('.cell');
+  const width = cell ? Math.round(cell.getBoundingClientRect().width) : 0;
+  state.dims[0] = keep;
+  reflow(anchor);
+  return width;
+})()`);
+check("an unreadable picture is not a 1 px cell", nudgeCell > 100, nudgeCell);
+
+// While the overview owns the keys, the window keys must still work.
+await key("g", "KeyG", 71);
+await sleep(600);
+const pixelBefore = await evaluate("state.pixel");
+await key("z", "KeyZ", 90);
+await sleep(300);
+check("z still works with the overview up", (await evaluate("state.pixel")) !== pixelBefore);
+await key("z", "KeyZ", 90);
+await sleep(200);
+await key("?", "Slash", 191);
+await sleep(400);
+check("the key sheet opens over the overview",
+      (await evaluate("document.getElementById('help').classList.contains('on')")) === true
+      && (await evaluate("state.grid")) === true);
+await key("Escape", "Escape", 27);
+await sleep(300);
+check("Esc closes the sheet and leaves the overview",
+      (await evaluate("document.getElementById('help').classList.contains('on')")) === false
+      && (await evaluate("state.grid")) === true);
+await key("Escape", "Escape", 27);
+await sleep(300);
+check("Esc again closes the overview",
+      (await evaluate("document.getElementById('grid').classList.contains('on')")) === false);
+
 /* ------------------------------------------------- the key sheet (?) ----- */
 
 await key("?", "Slash", 191);
@@ -394,6 +491,29 @@ await key("s", "KeyS", 83);
 await sleep(1300);
 check("the folder ends in name order again",
       (await evaluate("state.sortBy")) === "name", await evaluate("state.sortBy"));
+
+/* -------------------------------- a sort whose manifest reload fails ------- */
+
+// The server has already re-ordered when the reload fails. Carrying on with the old names
+// labels the pictures with the wrong files, and `y` copies the wrong path: reload instead.
+await evaluate("window.__marker = 1");
+await evaluate(`(() => {
+  const real = window.fetch;
+  let once = true;
+  window.fetch = (u, o) => {
+    if (once && String(u) === "/api/list") {
+      once = false;
+      return Promise.reject(new Error("simulated manifest failure"));
+    }
+    return real(u, o);
+  };
+  return true;
+})()`);
+await key("s", "KeyS", 83);
+await sleep(4000);
+check("a failed list reload after a sort resyncs the page instead of lying",
+      (await evaluate("window.__marker")) === undefined,
+      await evaluate("window.__marker"));
 
 console.log("");
 console.log(fails ? `${fails} FAILED` : "ALL PANEL CHECKS PASSED");

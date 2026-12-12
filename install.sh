@@ -25,6 +25,11 @@ mkdir -p "$BIN" "$APPS" "$SERVICEMENU"
 install -m 755 "$SRC/kehys" "$BIN/kehys"
 echo "installed $BIN/kehys"
 
+# The project was called folio (and imgrid before that). Keep the old names working: a
+# symlink costs nothing and the muscles remember.
+ln -sf "$BIN/kehys" "$BIN/folio"
+echo "linked $BIN/folio -> kehys"
+
 for size in 16 22 32 48 64 128; do
     dir="$ICONS/${size}x${size}/apps"
     mkdir -p "$dir"
