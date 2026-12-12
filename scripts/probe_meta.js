@@ -292,10 +292,22 @@ const helpRows = await evaluate("document.querySelectorAll('#helptable tr').leng
 check("? opens the key sheet", helpOn === true && helpRows >= 15, `${helpRows} rows`);
 check("the sheet lists the new keys",
       (await evaluate("document.getElementById('helptable').textContent")).includes("overview"));
+// The sheet is modal: while it is up, nothing behind it acts.
+const pageBeforeSheet = await evaluate("state.page");
+await key("p", "KeyP", 80);
+await sleep(300);
+check("paging is blocked while the sheet is up", (await evaluate("state.page")) === pageBeforeSheet,
+      `${pageBeforeSheet} -> ${await evaluate("state.page")}`);
+await key("g", "KeyG", 71);
+await sleep(300);
+check("g does not open the grid behind the sheet",
+      (await evaluate("document.getElementById('grid').classList.contains('on')")) === false);
 await key("Escape", "Escape", 27);
 await sleep(300);
 check("Esc closes the key sheet",
       (await evaluate("document.getElementById('help').classList.contains('on')")) === false);
+check("and the page still works afterwards",
+      (await evaluate("document.querySelectorAll('.cell').length")) > 0);
 
 /* --------------------------------------------------- copy path (y) ------- */
 

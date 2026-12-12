@@ -1923,8 +1923,13 @@ window.addEventListener("keydown", (e) => {
     else if (k === "q") { e.preventDefault(); if (state.token) quit(); }
     return;
   }
+  if (state.help) {                    // the sheet is modal: nothing acts behind it
+    e.preventDefault();
+    if (k === "q") { if (state.token) quit(); return; }
+    if (k === "?" || k === "Escape") toggleHelp();
+    return;
+  }
   if (k === "?") { e.preventDefault(); toggleHelp(); return; }
-  if (k === "Escape" && state.help) { e.preventDefault(); toggleHelp(); return; }
   if (k === "g") { e.preventDefault(); openGrid(); return; }
   if (k === "y" || k === "Y") { e.preventDefault(); copyPathCell(e.shiftKey); return; }
   if (k === "s") { e.preventDefault(); cycleSort(); return; }
