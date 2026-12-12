@@ -3,6 +3,28 @@
 Versions are dated; kehys is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.17 — 2026-12-13
+
+**The overview now has a memory of its own**
+- Thumbnails are cached **on disk** (`~/.cache/kehys/thumbs`, 200 px JPEGs, bounded at 6 000
+  files ≈ 8 MB, oldest pruned first). A second look at a folder costs a file read instead of a
+  decode: measured **0.8–2 ms against 30–63 ms** on a fresh process.
+- The grid **warms the neighbouring blocks in the background**, two thumbnails at a time, while
+  you look at this one — the same idea as the dimension sweep for the pages. So stepping right
+  into the next screenful is already paid for. The disk cache holds 80 files after one grid
+  visit on a 300-image folder (the block on screen plus the one either side).
+
+**A defect found while building it (and it was worse than the cache)**
+- The in-memory caches for `/img` and `/thumb` were keyed by **index**, so a re-exported file
+  kept serving the old bitmap until the process exited, and its ETag matched the old bytes, so
+  the browser revalidated happily to stale pixels. Both caches are now keyed by the file: its
+  path, size and mtime. The suite writes new pixels over a file mid-run and asserts that neither
+  cache, nor the new thumbnail's disk entry, answers from the old one.
+
+**Verified:** 64 server assertions, 68 browser checks, 11 grid-block checks, both race probes
+(client and in-process, each with a negative control), layout, anchor, geometry audit and
+114 ms first paint.
+
 ## 0.16 — 2026-12-13
 
 Fixes from Reviewer A's independent audit of 0.15 (`docs/AUDIT_0_15_2026-12-13.md`, 24 findings, most

@@ -202,6 +202,27 @@ def main() -> int:
                   json.loads(call(base + "api/list")[1])["files"].index(
                       "d_broken.jpg")))[0] == 404)
 
+            # Thumbnails are cached on disk, so a second run of kehys does not decode again.
+            thumbs_root = os.path.join(tmp, "cache", "kehys", "thumbs")
+            cached = [os.path.join(dp, f) for dp, _, fs in os.walk(thumbs_root) for f in fs]
+            check("thumbnails are written to a disk cache", len(cached) >= 1, len(cached))
+            first_bytes = call(base + "thumb/1")[1]
+
+            # A re-exported file is a different file: neither cache may answer with the old
+            # pixels (the in-memory caches used to be keyed by index only).
+            img_before = call(base + "img/1")[1]
+            Image.new("RGB", (1600, 900), (200, 20, 20)).save(wide, quality=85)
+            Image.new("RGB", (1600, 900), (20, 200, 20)).save(tall, quality=85)
+            img_after = call(base + "img/1")[1]
+            check("a re-exported file is not served from the /img cache",
+                  img_after != img_before, f"{len(img_before)} -> {len(img_after)}")
+            thumb_after = call(base + "thumb/1")[1]
+            check("nor from the /thumb cache", thumb_after != first_bytes,
+                  f"{len(first_bytes)} -> {len(thumb_after)}")
+            check("and the new thumbnail lands on disk too",
+                  len([f for dp, _, fs in os.walk(thumbs_root) for f in fs]) > len(cached),
+                  len(cached))
+
             # /thumb is index-keyed, so it must revalidate like /img rather than cache.
             req = urllib.request.Request(base + "thumb/0")
             with urllib.request.urlopen(req, timeout=15) as r:

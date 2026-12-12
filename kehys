@@ -588,6 +588,32 @@ def clamp_settings(values: dict) -> dict:
     return out
 
 
+THUMB_DISK_MAX = 6000      # ~8 MB of 200 px JPEGs: cheap, and it survives a restart
+
+
+def thumbs_dir() -> str:
+    root = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return os.path.join(root, "kehys", "thumbs")
+
+
+def file_stamp(path: str) -> str:
+    """Size and mtime: the file's identity for caching, so a re-export is a different file."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return "0:0"
+    return f"{st.st_size}:{st.st_mtime_ns}"
+
+
+def thumb_disk_key(path: str, edge: int) -> str:
+    """Identity of one thumbnail: which file, as it is now, at which edge."""
+    try:
+        os.stat(path)
+    except OSError:
+        return ""
+    return hashlib.sha1(f"{path}|{file_stamp(path)}|{edge}".encode()).hexdigest()
+
+
 def settings_path() -> str:
     root = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     return os.path.join(root, "kehys", "settings.json")
@@ -647,13 +673,14 @@ class State:
         self.title = (os.path.basename(self.dirs[0]) if len(self.dirs) == 1
                       else f"{len(self.files)} images")
         self._dims: dict[int, tuple[int, int, int]] = {}   # idx -> (w, h, size_at_read)
-        self._cache: "OrderedDict[int, tuple[bytes, str]]" = OrderedDict()
+        self._cache: "OrderedDict[str, tuple[bytes, str]]" = OrderedDict()
         self._meta: dict[int, dict] = {}
         self._prompts: OrderedDict[int, str] = OrderedDict()
-        self._thumbs: OrderedDict[int, tuple[bytes, str]] = OrderedDict()
+        self._thumbs: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
         # forty thumbnails arrive at once; two decodes at a time is what keeps
         # a folder of scans from turning 40 x 240 MB of pixels into one summoning
         self._thumb_slots = threading.Semaphore(2)
+        self._thumb_writes = 0
         self.token = secrets.token_urlsafe(18)             # mutating routes need it
         self.settings = load_settings()
         self.meta_scale = self.settings["metaScale"]
@@ -810,10 +837,11 @@ class State:
         except OSError:
             return b"", mime
 
+        stamp = f"{path}|{file_stamp(path)}"      # keyed by the file, not by its index
         with self._lock:
-            if idx in self._cache:
-                self._cache.move_to_end(idx)
-                return self._cache[idx]
+            if stamp in self._cache:
+                self._cache.move_to_end(stamp)
+                return self._cache[stamp]
 
         from PIL import Image, ImageOps
         with Image.open(path) as im:
@@ -828,7 +856,7 @@ class State:
                 im.convert("RGB").save(buf, "JPEG", quality=90, subsampling=0)
                 data, mime = buf.getvalue(), "image/jpeg"
         with self._lock:
-            self._cache[idx] = (data, mime)
+            self._cache[stamp] = (data, mime)
             while len(self._cache) > PAYLOAD_CACHE_MAX:
                 self._cache.popitem(last=False)
         return data, mime
@@ -842,10 +870,26 @@ class State:
         `draft()` gives JPEGs a DCT-scaled decode and `reduce()` cuts the rest down before
         the expensive resample.
         """
+        mem_key = f"{self.files[idx]}|{file_stamp(self.files[idx])}"
         with self._lock:
-            if idx in self._thumbs:
-                self._thumbs.move_to_end(idx)
-                return self._thumbs[idx]
+            if mem_key in self._thumbs:
+                self._thumbs.move_to_end(mem_key)
+                return self._thumbs[mem_key]
+        key = thumb_disk_key(self.files[idx], edge)
+        disk = os.path.join(thumbs_dir(), key[:2], key + ".img") if key else ""
+        if disk:
+            try:
+                with open(disk, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                pass
+            else:
+                mime = "image/png" if data[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+                with self._lock:
+                    self._thumbs[mem_key] = (data, mime)
+                    while len(self._thumbs) > 96:
+                        self._thumbs.popitem(last=False)
+                return data, mime
         with self._thumb_slots:
             from PIL import Image, ImageOps
             with Image.open(self.files[idx]) as im:
@@ -874,11 +918,47 @@ class State:
                 else:
                     im.convert("RGB").save(buf, "JPEG", quality=80)
                     data, mime = buf.getvalue(), "image/jpeg"
+        if disk:
+            try:
+                os.makedirs(os.path.dirname(disk), exist_ok=True)
+                tmp = disk + ".tmp"
+                with open(tmp, "wb") as fh:
+                    fh.write(data)
+                os.replace(tmp, disk)
+                self._thumb_writes += 1
+                if self._thumb_writes % 200 == 0:
+                    self._prune_thumbs()
+            except OSError:
+                pass                       # a cache that cannot be written is just a cache
         with self._lock:
-            self._thumbs[idx] = (data, mime)
+            self._thumbs[mem_key] = (data, mime)
             while len(self._thumbs) > 96:          # one grid screen plus a margin
                 self._thumbs.popitem(last=False)
         return data, mime
+
+    def _prune_thumbs(self) -> None:
+        """Keep the disk cache bounded: oldest entries go first, and only when it is full."""
+        root = thumbs_dir()
+        entries = []
+        try:
+            for shard in os.scandir(root):
+                if not shard.is_dir():
+                    continue
+                for entry in os.scandir(shard.path):
+                    try:
+                        entries.append((entry.stat().st_mtime, entry.path))
+                    except OSError:
+                        continue
+        except OSError:
+            return
+        if len(entries) <= THUMB_DISK_MAX:
+            return
+        entries.sort()
+        for _, path in entries[:len(entries) - THUMB_DISK_MAX + 500]:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
     def resort(self, sort_mode: str) -> int:
         """Re-order the folder while it is open (`s`). Everything keyed by index goes."""
@@ -1541,6 +1621,35 @@ function renderGrid() {
   }
   const sel = grid.querySelector(".gcell.sel");
   if (sel) sel.scrollIntoView({ block: "nearest" });
+  prefetchThumbs(state.gridStart + GRID_N);     // the block you are about to want
+  prefetchThumbs(state.gridStart - GRID_N);     // and the one you came from
+}
+
+// The grid shows one screenful, and the next screenful is where you are most likely to go.
+// Warm those thumbnails in the background, two at a time, so the server's disk cache is
+// filled before you get there. The screen you are looking at already loads its own <img>s.
+const thumbWarmed = new Set();
+
+function prefetchThumbs(from) {
+  const queue = [];
+  const start = Math.max(0, Math.floor(from / GRID_N) * GRID_N);
+  const end = Math.min(start + GRID_N, state.total);
+  for (let i = start; i < end; i++) {
+    if (!thumbWarmed.has(i)) queue.push(i);
+  }
+  let active = 0;
+  const pump = () => {
+    while (active < 2 && queue.length) {
+      const idx = queue.shift();
+      thumbWarmed.add(idx);
+      active++;
+      fetch("/thumb/" + idx, { cache: "force-cache" })
+        .then((r) => r.arrayBuffer())
+        .catch(() => thumbWarmed.delete(idx))
+        .finally(() => { active--; pump(); });
+    }
+  };
+  pump();
 }
 
 function openGrid() {

@@ -55,6 +55,13 @@ const first = JSON.parse(await snap());
 check("the first block starts at 0 and holds 40", first.start === 0 && first.cells === 40,
       JSON.stringify(first));
 
+// The next screenful is warmed in the background while this one is on screen.
+await sleep(1500);
+const warmedAhead = await ev("Array.from(thumbWarmed).filter((i) => i >= 40).length");
+check("the next block is warmed in the background", warmedAhead >= 10, warmedAhead);
+const warmedHere = await ev("Array.from(thumbWarmed).filter((i) => i < 40).length");
+check("and so is the block you came from", warmedHere >= 10, warmedHere);
+
 for (let i = 0; i < 39; i++) await key("ArrowRight", "ArrowRight", 39);
 await sleep(300);
 const last = JSON.parse(await snap());

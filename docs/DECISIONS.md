@@ -245,3 +245,22 @@ RSS for six of them.
 
 **Would change it if**: the grid ever shows a magnified thumbnail, where the reduced decode would
 start to be visible.
+
+## 15. Two caches, keyed by the file rather than by the index
+
+**Decision.** `payload()` and `thumb()` keep their in-memory LRUs under `path|size|mtime`, and
+`/thumb` adds a bounded on-disk cache in `~/.cache/kehys/thumbs`. The client warms the blocks
+either side of the one on screen in the background.
+
+**Why.** An index is not a file. A re-exported crop keeps its path, so an index-keyed cache
+answers with the old bitmap and, worse, hands the browser an ETag that matches the stale bytes:
+revalidation then *confirms* the wrong picture. Keying by the file makes a re-export a different
+entry. The disk cache exists because thumbnails are cheap to keep and expensive to make: a
+200 px JPEG is 1.2 kB, and a decode of a scan is 30–63 ms.
+
+**Cost.** 8 MB of disk, pruned oldest-first at 6 000 files; a second request now stats a file
+before it can answer. A file *edited without changing size or mtime* would still be stale, which
+is the same assumption `make` makes.
+
+**Would change it if**: the cache ever needs to survive a folder being rewritten in place with
+preserved timestamps, at which point the key needs a content hash and stops being cheap.
