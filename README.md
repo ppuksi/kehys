@@ -58,7 +58,8 @@ through to via KWin scripting; elsewhere that step is skipped.
 | `[` `]` | pack tighter / bigger |
 | `m` | metadata strips on/off (all images on the page) |
 | hover an image | its own strip, after ~0.6 s |
-| click a metadata strip | copy the prompt (shift-click: the raw graph JSON) |
+| `,` `.` | metadata text smaller / bigger |
+| click a metadata strip | copy the prompt (shift-click: the raw text) |
 | click an image | open it in your default image app |
 | `o` | open this page's first image |
 | `f` / `Esc` | fullscreen on / off (`Esc` is the browser's own fullscreen exit) |
@@ -72,17 +73,20 @@ CSS can undo that.
 
 ## Metadata
 
-Every image carries its own strip along its bottom edge, three lines at most: pixel size,
+Every image carries its own strip along its bottom edge, three blocks at most: pixel size,
 bytes, format and modified date; then EXIF (camera, lens, exposure, aperture, ISO, focal
 length) or the generation settings; then the prompt. `m` shows every strip on the page at
-once, and hovering one image reveals just its own after a moment.
+once, hovering one image reveals just its own, and `,` / `.` scale the text (it also scales
+with the window, so a 4K screen does not get 12-pixel type).
 
-**Generated images are read properly.** ComfyUI writes its graph into a PNG text chunk, so
-the strip shows the checkpoint (following LoRA chains back to the loader), sampler, steps,
-cfg, latent size, seed, LoRA count and the positive prompt. Automatic1111's `parameters`
-block is understood too. Click a strip to copy the prompt text and its negative,
-shift-click to copy the whole raw graph as JSON, ready to paste back into ComfyUI. An image
-with no generation data copies its filename instead.
+**Generated images are read properly.** folio reads every text blob an image carries and
+works out what it is: ComfyUI's graph (positive/negative through the sampler's links, the
+checkpoint found through LoRA chains, sampler, scheduler, steps, cfg, latent size, seed,
+LoRA count), Automatic1111's `parameters` block, or A1111's Exif UserComment for JPEG/WebP.
+Anything else with text in it, even a hand-written `Description`, still shows its opening
+and can be copied. Click a strip to copy the prompt text with its negative prompt,
+shift-click to copy the raw text verbatim, ready to paste back into ComfyUI or A1111. An
+image with no text at all copies its filename instead.
 
 A file the image library cannot open says so rather than inventing a pixel size.
 

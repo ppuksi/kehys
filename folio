@@ -240,23 +240,86 @@ def read_exif(im) -> dict:
     return out
 
 
-PROMPT_KEYS = ("prompt", "workflow", "parameters", "Description", "Comment")
+GENERATION_FIELDS = {
+    "steps", "sampler", "scheduler", "cfg scale", "cfg", "seed", "size", "model",
+    "model hash", "denoising strength", "denoise", "clip skip", "version", "vae",
+    "variation seed", "hires upscale", "hires steps", "lora hashes", "ti hashes",
+}
 
 
-def png_text(im) -> dict[str, str]:
-    """The text chunks a generator writes: ComfyUI puts its API graph in 'prompt' and
-    the UI graph in 'workflow'; A1111 puts its block in 'parameters'."""
+def _decode_comment(value: str) -> str:
+    """Exif UserComment carries a charset prefix: 'UNICODE\\x00', 'ASCII\\x00\\x00\\x00'."""
+    for prefix in ("UNICODE\x00", "ASCII\x00\x00\x00", "UNICODE", "ASCII"):
+        if value.startswith(prefix):
+            return value[len(prefix):].lstrip("\x00")
+    return value
+
+
+def image_text(im) -> dict[str, str]:
+    """Every text blob an image carries that could hold a generation recipe.
+
+    ComfyUI writes the API graph to 'prompt' (and the UI graph to 'workflow'), Automatic1111
+    writes 'parameters' (PNG) or Exif UserComment (JPEG/WebP), InvokeAI writes
+    'invokeai_metadata'. Rather than guessing one name, collect them all and let the reader
+    decide what each one is.
+    """
     out: dict[str, str] = {}
     text = getattr(im, "text", None) or {}
-    for key in PROMPT_KEYS:
-        val = im.info.get(key)
-        if val is None and isinstance(text, dict):
-            val = text.get(key)
+    candidates: list[tuple[str, object]] = list(im.info.items())
+    if isinstance(text, dict):
+        candidates += list(text.items())
+    for key, val in candidates:
+        if key in ("icc_profile", "exif", "xmp", "XML:com.adobe.xmp"):
+            continue
         if isinstance(val, (bytes, bytearray)):
-            val = bytes(val).decode("utf-8", "replace")
-        if isinstance(val, str) and val.strip():
-            out[key] = val
+            try:
+                val = bytes(val).decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+        if isinstance(val, str) and len(val.strip()) > 8:
+            out[str(key)] = val.strip()
+    try:
+        comment = im.getexif().get(37510) or im.getexif().get_ifd(0x8769).get(37510)
+        if isinstance(comment, (bytes, bytearray)):
+            comment = bytes(comment).decode("utf-8", "replace")
+        if isinstance(comment, str) and len(comment.strip()) > 8:
+            out.setdefault("UserComment", _decode_comment(comment).strip())
+    except Exception:
+        pass
     return out
+
+
+def _is_comfy_api(raw: str) -> bool:
+    return raw.lstrip().startswith("{") and '"class_type"' in raw
+
+
+def gen_summary(texts: dict[str, str]) -> tuple[dict, str]:
+    """(readable summary, raw text to copy) for whatever the file carries."""
+    order = ["prompt", "parameters", "UserComment", "invokeai_metadata", "workflow"]
+    order += [k for k in texts if k not in order]
+    best: tuple[dict, str] = ({}, "")
+    for key in order:
+        raw = texts.get(key)
+        if not raw:
+            continue
+        if _is_comfy_api(raw):
+            summary = comfy_summary(raw)
+            if summary:
+                return summary, raw
+        low = raw.lower()
+        if "sampler" in low and ("steps:" in low or "negative prompt" in low):
+            summary = a1111_summary(raw)
+            if summary:
+                return summary, raw
+        if not best[1]:
+            best = ({"positive": _first_paragraph(raw)}, raw)
+    return best
+
+
+def _first_paragraph(raw: str) -> str:
+    """Any text blob: show its opening rather than pretending there is nothing."""
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    return lines[0] if lines else raw.strip()[:400]
 
 
 def _link(value):
@@ -341,11 +404,17 @@ def a1111_summary(raw: str) -> dict:
         low = line.lower()
         if low.startswith("negative prompt:"):
             out["negative"] = line.split(":", 1)[1].strip()
-        elif low.startswith(("steps:", "sampler:", "model:", "size:")):
+        elif low.startswith("steps:"):
             for part in line.split(","):
-                if ":" in part:
-                    k, v = part.split(":", 1)
-                    out[k.strip().lower()] = v.strip()
+                if ":" not in part:
+                    continue
+                k, v = part.split(":", 1)
+                key = k.strip().lower()
+                val = v.strip()
+                # only the fields worth reading: the tail often carries JSON blobs
+                # (civitai resources, lora hashes) that would print as noise
+                if key in GENERATION_FIELDS and not val.startswith(("[", "{")):
+                    out[key] = val
     return out
 
 
@@ -601,20 +670,9 @@ class State:
                 exif = read_exif(im)
                 if exif:
                     info["exif"] = exif
-                texts = png_text(im)
-                raw = ""
-                if "prompt" in texts and texts["prompt"].lstrip().startswith("{"):
-                    summary = comfy_summary(texts["prompt"])
-                    if summary:
-                        info["gen"] = summary
-                    raw = texts["prompt"]
-                elif "parameters" in texts:
-                    summary = a1111_summary(texts["parameters"])
-                    if summary:
-                        info["gen"] = summary
-                    raw = texts["parameters"]
-                elif "workflow" in texts and texts["workflow"].lstrip().startswith("{"):
-                    raw = texts["workflow"]
+                summary, raw = gen_summary(image_text(im))
+                if summary:
+                    info["gen"] = summary
                 if raw:
                     info["promptChars"] = len(raw)
                     with self._lock:
@@ -891,22 +949,26 @@ PAGE = r"""<!doctype html>
   #hint { position:fixed; left:0; right:0; bottom:34px; text-align:center; color:var(--dim);
           opacity:0; transition:opacity .4s; pointer-events:none; text-shadow:0 1px 3px #000; }
   #hint.on { opacity:1; }
-  .cell .meta { position:absolute; left:0; right:0; bottom:0; padding:6px 8px 7px;
-                background:linear-gradient(to top, rgba(6,7,10,.95), rgba(6,7,10,.72) 70%,
-                           rgba(6,7,10,.30));
-                border-top:1px solid rgba(255,255,255,.12); cursor:pointer;
-                font-size:11px; line-height:1.4; color:var(--fg);
-                text-shadow:0 1px 2px rgba(0,0,0,.85);
+  .cell .meta { position:absolute; left:0; right:0; bottom:0; padding:8px 10px 9px;
+                background:linear-gradient(to top, rgba(6,7,10,.96), rgba(6,7,10,.80) 65%,
+                           rgba(6,7,10,.32));
+                border-top:1px solid rgba(255,255,255,.14); cursor:pointer;
+                /* scales with the window (4K at 100% needs bigger text than 1080p) and
+                   the , . keys multiply it further */
+                font-size:calc(clamp(12px, 1.25vh, 19px) * var(--mscale, 1));
+                line-height:1.45; color:var(--fg);
+                text-shadow:0 1px 2px rgba(0,0,0,.9);
+                max-height:66%; overflow:hidden;
                 opacity:0; transform:translateY(4px); transition:opacity .14s, transform .14s;
                 pointer-events:none; }
   .cell .meta.on { opacity:1; transform:none; pointer-events:auto; }
-  .cell .meta .chips { display:flex; flex-wrap:wrap; gap:0 8px; color:#eef2f8; }
+  .cell .meta .chips { display:flex; flex-wrap:wrap; gap:0 9px; color:#eef2f8; }
   .cell .meta .chips span { white-space:nowrap; }
-  .cell .meta .chips span + span::before { content:"·"; color:#9aa3b2; margin-right:8px; }
+  .cell .meta .chips span + span::before { content:"·"; color:#9aa3b2; margin-right:9px; }
   .cell .meta .sub, .cell .meta .pr { overflow:hidden; display:-webkit-box;
                 -webkit-box-orient:vertical; }
-  .cell .meta .sub { color:#b3bccb; -webkit-line-clamp:2; }
-  .cell .meta .pr { color:#d8e8ff; -webkit-line-clamp:3; margin-top:1px; }
+  .cell .meta .sub { color:#c2cbd9; -webkit-line-clamp:3; margin-top:1px; }
+  .cell .meta .pr { color:#dcebff; -webkit-line-clamp:4; margin-top:2px; }
   .cell .meta .pr.empty { display:none; }
   #empty { position:fixed; inset:0; display:none; align-items:center; justify-content:center;
            color:var(--dim); font-size:14px; }
@@ -1005,6 +1067,7 @@ const state = {
   pages: [], page: 0,
   maxPer: 6, minFill: 0.85, gap: 8, pixel: false, title: "",
   W: 0, H: 0, startIdx: 0,
+  metaScale: 1,                 // "," and "." scale the metadata text
   token: "",                    // required for the mutating routes
   metaCache: new Map(),
   verified: new Set(),
@@ -1084,10 +1147,12 @@ async function fillMeta(cell) {
 async function showMeta(cell) {
   const box = await fillMeta(cell);
   if (!box) return;
-  for (const other of cellsOnPage()) {
-    if (other !== cell) {
-      const b = other.querySelector(".meta");
-      if (b) b.classList.remove("on");
+  if (!metaAll) {              // a hover shows one panel, unless "m" pinned them all
+    for (const other of cellsOnPage()) {
+      if (other !== cell) {
+        const b = other.querySelector(".meta");
+        if (b) b.classList.remove("on");
+      }
     }
   }
   box.classList.add("on");
@@ -1153,6 +1218,13 @@ async function copyPrompt(cell, raw) {
     const g = (m && m.gen) || {};
     text = g.positive || "";
     if (g.negative) text += "\n\nNegative prompt: " + g.negative;
+    if (!text && m && m.promptChars) {
+      // the file has a text blob we could not summarise: copy it verbatim
+      try {
+        const r = await fetch(`/api/prompt?i=${idx}`);
+        if (r.ok) text = (await r.json()).text || "";
+      } catch (e) { /* nothing to do */ }
+    }
     if (!text && m) text = m.name;
   }
   if (!text) { showHint("nothing to copy here", 1400); return; }
@@ -1445,6 +1517,13 @@ window.addEventListener("keydown", (e) => {
     if (!state.token) return;
     const pg = state.pages[state.page];
     if (pg && pg.lay.cellRows.length) openExternal(pg.lay.cellRows[0].cells[0].idx);
+  }
+  else if (k === "," || k === ".") {          // metadata text size
+    e.preventDefault();
+    state.metaScale = Math.min(2.4, Math.max(0.7,
+      Math.round((state.metaScale + (k === "." ? 0.15 : -0.15)) * 100) / 100));
+    document.documentElement.style.setProperty("--mscale", state.metaScale);
+    showHint("metadata text " + Math.round(state.metaScale * 100) + "%", 900);
   }
   else if (k === "m") { e.preventDefault(); toggleMeta(); }
   else if (k === "[") {

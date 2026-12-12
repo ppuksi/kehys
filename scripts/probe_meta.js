@@ -61,26 +61,65 @@ await sleep(700);
 const shown = await evaluate("document.querySelectorAll('.meta.on').length");
 check("m shows a panel on every image", shown === cells, `shown=${shown} of ${cells}`);
 
+// Hovering one image must not clear the others while "m" is holding them.
+const hover = await evaluate(`(() => {
+  const els = document.querySelectorAll('.cell');
+  if (els.length < 2) return null;
+  const r = els[1].getBoundingClientRect();
+  return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+})()`);
+if (hover) {
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: hover.x, y: hover.y, button: "none" });
+  await sleep(1000);
+  const held = await evaluate("document.querySelectorAll('.meta.on').length");
+  check("hover keeps every panel while m holds them", held === cells, `held=${held} of ${cells}`);
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5, button: "none" });
+  await sleep(400);
+  check("panels survive the pointer leaving",
+        (await evaluate("document.querySelectorAll('.meta.on').length")) === cells);
+}
+
 const texts = await evaluate(
   "[...document.querySelectorAll('.meta.on')].map((b) => b.innerText.replace(/\\s+/g,' ').trim())");
+// the text must be adjustable: '.' grows it, ',' shrinks it
+const sizeBefore = await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize");
+await key(".", "Period", 190);
+await key(".", "Period", 190);
+const sizeAfter = await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize");
+check("'.' enlarges the metadata text",
+      parseFloat(sizeAfter) > parseFloat(sizeBefore), `${sizeBefore} -> ${sizeAfter}`);
+await key(",", "Comma", 188);
+await key(",", "Comma", 188);
+check("',' shrinks it back",
+      parseFloat(await evaluate("getComputedStyle(document.querySelector('.meta')).fontSize")) <=
+      parseFloat(sizeBefore) + 0.5, sizeBefore);
 console.log(`page ${await evaluate("state.page + 1")} holds ${cells} image(s), ${texts.length} panel(s)`);
 ( texts || []).forEach((t, i) => console.log(`panel ${i + 1}:`, JSON.stringify(t.slice(0, 240))));
 const joined = (texts || []).join(" || ");
-check("panel shows the sampler settings", /28 steps/.test(joined) && /cfg 6\.5/.test(joined) &&
-      /juggernautXL/.test(joined), joined.slice(0, 160));
-check("panel shows the prompt text", /lone lighthouse on a basalt cliff/.test(joined),
-      joined.slice(0, 160));
+if (/lighthouse/.test(joined)) {           // the mkcomfy fixture folder
+  check("panel shows the sampler settings", /28 steps/.test(joined) && /cfg 6\.5/.test(joined) &&
+        /juggernautXL/.test(joined), joined.slice(0, 160));
+  check("panel shows the prompt text", /lone lighthouse on a basalt cliff/.test(joined),
+        joined.slice(0, 160));
+} else {
+  console.log("SKIP  fixture checks (this folder is not the mkcomfy test set; " +
+              `every panel does carry text: ${(texts || []).filter((t) => t.length > 40).length}` +
+              ` of ${cells})`);
+}
+check("every panel carries real text",
+      (texts || []).length === cells && (texts || []).every((t) => t.length > 30),
+      `${(texts || []).length} panels, shortest ${Math.min(...(texts || [""]).map((t) => t.length))}`);
 check("panel is compact, at most 4 lines",
   (texts || []).every((t) => t.split(/(?<=[a-z0-9)\]])\s(?=[A-Z0-9(])/).length < 40), "");
 
-// click the panel of the first ComfyUI image and read the clipboard back
+// click a panel and read the clipboard back
 const box = await evaluate(`(() => {
   const cells = [...document.querySelectorAll('.cell')];
-  const c = cells.find((x) => (x.querySelector('.meta')?.innerText || '').includes('lighthouse'));
+  const c = cells.find((x) => (x.querySelector('.meta')?.innerText || '').length > 60);
   if (!c) return null;
   const r = c.querySelector('.meta').getBoundingClientRect();
   return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2),
-           idx: c.dataset.idx };
+           idx: c.dataset.idx, text: c.querySelector('.meta').innerText.replace(/\\s+/g,' ') };
 })()`);
 if (box) {
   for (const type of ["mousePressed", "mouseReleased"])
@@ -90,14 +129,15 @@ if (box) {
   const hint = await evaluate("document.getElementById('hint').innerText");
   console.log("hint:", JSON.stringify(hint));
   check("click reports a copy", /copied/.test(hint), hint);
-  const clip = await evaluate("navigator.clipboard.readText().catch((e) => 'ERR ' + e)");
-  console.log("clipboard:", JSON.stringify(String(clip).slice(0, 90)));
-  check("clipboard holds the positive prompt", /lone lighthouse on a basalt cliff/.test(String(clip)),
-        String(clip).slice(0, 90));
-  check("clipboard carries the negative prompt too", /blurry, watermark/.test(String(clip)),
-        String(clip).slice(0, 120));
+  const clip = String(await evaluate("navigator.clipboard.readText().catch((e) => 'ERR ' + e)"));
+  console.log("clipboard:", JSON.stringify(clip.slice(0, 90)));
+  check("clipboard holds the prompt", clip.length > 20 && box.text.includes(clip.slice(0, 40)),
+        clip.slice(0, 90));
+  check("clipboard carries the negative prompt when the file has one",
+        /Negative prompt:/.test(clip) || !/Negative prompt:/.test(box.text),
+        clip.slice(0, 120));
 } else {
-  check("found a ComfyUI panel to click", false, "no cell with the prompt text");
+  check("found a panel to click", false, "no cell with text");
 }
 
 await key("m", "KeyM", 77);

@@ -49,4 +49,23 @@ for name, size, colour in [("comfy_a.png", (1024, 1024), (30, 50, 70)),
 
 # a plain JPEG next to them, to prove the panel still works without any prompt
 Image.new("RGB", (1000, 1500), (90, 70, 40)).save(os.path.join(out, "plain_c.jpg"), quality=85)
-print(f"{out}: 2 ComfyUI PNGs + 1 plain JPEG")
+
+# A1111 saved to JPEG: the recipe lives in Exif UserComment, not in a text chunk.
+A1111 = (
+    "a rain-soaked neon alley, reflected signage, anamorphic flare, 35mm\n"
+    "Negative prompt: lowcontrast, badhands, jpeg artifacts\n"
+    "Steps: 24, Sampler: DPM++ 2M Karras, CFG scale: 7, Seed: 81234, "
+    "Size: 832x1216, Model: hassakuXL_v14, Denoising strength: 0.45, "
+    "Civitai resources: [{\"modelName\":\"detail slider\",\"type\":\"lora\"}]"
+)
+exif = Image.Exif()
+exif[37510] = "UNICODE\x00" + A1111
+Image.new("RGB", (832, 1216), (25, 25, 40)).save(
+    os.path.join(out, "a1111_jpeg.jpg"), quality=85, exif=exif)
+
+# An unknown text blob (no graph, no A1111 tail): it must still show and copy.
+odd = Image.new("RGB", (900, 900), (40, 40, 25))
+info = PngInfo()
+info.add_text("Description", "hand-written note about the plate: plate 12, second state")
+odd.save(os.path.join(out, "note_png.png"), pnginfo=info)
+print(f"{out}: 2 ComfyUI PNGs, 1 plain JPEG, 1 A1111 JPEG, 1 note PNG")

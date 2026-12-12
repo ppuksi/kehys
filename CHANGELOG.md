@@ -3,6 +3,22 @@
 Versions are dated; folio is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.11 — 2026-12-12
+
+**Fixed**
+- `m` no longer loses the panels when the pointer moves: a hover only reveals its own strip
+  and never clears the others while "show all" is on.
+- The strip had no prompt line whenever the file's text blob was neither a ComfyUI graph nor
+  an A1111 block, which read as a two-row box and copied nothing. folio now reads *every*
+  text blob (including A1111's Exif UserComment in JPEG/WebP) and, for anything it cannot
+  classify, still shows the opening and copies it verbatim.
+- A1111 tails full of JSON debris (`Civitai resources: [...]`) no longer print junk fields;
+  only the known generation fields are kept.
+
+**Changed**
+- The strip is bigger and scales with window height (`clamp(12px, 1.25vh, 19px)`), so a 4K
+  screen is not stuck with 1080p type, and `,` / `.` scale it by hand. Prompt clamp 4 lines.
+
 ## 0.10 — 2026-12-12
 
 **Added**

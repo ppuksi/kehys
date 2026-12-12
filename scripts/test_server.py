@@ -81,6 +81,25 @@ def main() -> int:
     info.add_text("workflow", json.dumps({"nodes": [], "version": 0.4}))
     comfy.save(os.path.join(tmp, "e_comfy.png"), pnginfo=info)
 
+    # A1111 saved to JPEG keeps its recipe in Exif UserComment, with JSON debris in the tail.
+    a1111 = (
+        "a rain-soaked neon alley, reflected signage, 35mm\n"
+        "Negative prompt: lowcontrast, badhands\n"
+        "Steps: 24, Sampler: DPM++ 2M Karras, CFG scale: 7, Seed: 81234, "
+        "Size: 832x1216, Model: hassakuXL_v14, "
+        "Civitai resources: [{\"modelName\":\"detail slider\",\"type\":\"lora\"}]"
+    )
+    exif = Image.Exif()
+    exif[37510] = "UNICODE\x00" + a1111
+    Image.new("RGB", (832, 1216), (25, 25, 40)).save(
+        os.path.join(tmp, "f_a1111.jpg"), quality=85, exif=exif)
+
+    # A text blob that is neither a graph nor an A1111 block must still show and copy.
+    odd = Image.new("RGB", (900, 900), (40, 40, 25))
+    note = PngInfo()
+    note.add_text("Description", "hand-written note about the plate: plate 12, second state")
+    odd.save(os.path.join(tmp, "g_note.png"), pnginfo=note)
+
     proc = subprocess.Popen([sys.executable, FOLIO, "--no-open", "--idle", "60", tmp],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             env={**os.environ,
@@ -101,7 +120,7 @@ def main() -> int:
             status, body = call(base + "api/list")
             manifest = json.loads(body) if status == 200 else {}
             check("manifest served", status == 200, status)
-            check("manifest lists the 5 files", manifest.get("total") == 5, manifest.get("total"))
+            check("manifest lists the 7 files", manifest.get("total") == 7, manifest.get("total"))
             check("manifest carries a session token", len(manifest.get("token", "")) >= 16,
                   manifest.get("token"))
 
@@ -153,6 +172,30 @@ def main() -> int:
                   json.loads(body).get("chars") == 0 if status == 200 else False, status)
             status, _ = call(base + "api/prompt?i=99")
             check("prompt route bounds-checks the index", status == 400, status)
+
+            # A1111 written into Exif UserComment (the JPEG/WebP path), with JSON debris in
+            # the tail: read the fields, drop the debris.
+            status, body = call(base + "api/meta?i=5")
+            gen = (json.loads(body).get("gen") if status == 200 else {}) or {}
+            check("reads A1111 out of Exif UserComment",
+                  gen.get("positive", "").startswith("a rain-soaked neon alley")
+                  and gen.get("negative", "").startswith("lowcontrast"), gen)
+            check("keeps the useful A1111 fields",
+                  gen.get("steps") == "24" and gen.get("model") == "hassakuXL_v14"
+                  and gen.get("cfg scale") == "7", gen)
+            check("drops the JSON debris from the tail",
+                  not any("civitai" in k.lower() for k in gen), list(gen))
+            status, body = call(base + "api/prompt?i=5")
+            check("A1111 block is copyable verbatim",
+                  json.loads(body).get("chars", 0) > 120, status)
+
+            # Any text blob at all: show it and copy it rather than claiming nothing.
+            status, body = call(base + "api/meta?i=6")
+            gen = (json.loads(body).get("gen") if status == 200 else {}) or {}
+            check("an unrecognised text blob still shows", "plate 12" in gen.get("positive", ""),
+                  gen)
+            status, body = call(base + "api/prompt?i=6")
+            check("and is copyable", "plate 12" in json.loads(body).get("text", ""), status)
 
             # The image route revalidates instead of caching for an hour: a re-export
             # has to appear on the next page turn.
