@@ -50,6 +50,18 @@ const key = async (k, code, vk) => {
   }
 };
 
+// The server keeps the folder's order across page loads, so start from a known one: otherwise
+// this probe presses "s" from wherever the last run left the folder and tests nothing.
+{
+  const origin = new URL(VIEWER).origin;
+  const manifest = await (await fetch(`${origin}/api/list`)).json();
+  await fetch(`${origin}/api/sort`, {
+    method: "POST",
+    headers: { "X-Kehys-Token": manifest.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ by: "name" }),
+  });
+}
+
 await send("Page.enable");
 await send("Emulation.setDeviceMetricsOverride",
   { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });

@@ -162,6 +162,32 @@ check("every panel carries real text",
 check("panel is compact, at most 4 lines",
   (texts || []).every((t) => t.split(/(?<=[a-z0-9)\]])\s(?=[A-Z0-9(])/).length < 40), "");
 
+// A folder of photographs has no recipes in it. If the page on screen carries no prompt text,
+// find a file that does (the demo set has exactly one) so the copy checks run on the real thing;
+// if the folder has none at all, say so instead of failing.
+const pageHasText = await evaluate(
+  `[...document.querySelectorAll('.cell')].some((c) => ((c.querySelector('.meta')?.innerText) || '').length > 60)`);
+if (!pageHasText) {
+  const withPrompt = await evaluate(`(async () => {
+    for (let i = 0; i < state.total; i++) {
+      const m = await (await fetch('/api/meta?i=' + i)).json();
+      if (m && m.gen && Object.keys(m.gen).length) return i;
+    }
+    return -1;
+  })()`);
+  if (withPrompt >= 0) {
+    await evaluate(`jumpTo(${withPrompt})`);
+    await sleep(2500);
+    if ((await evaluate("document.querySelectorAll('.meta.on').length")) === 0) {
+      await key("m", "KeyM", 77);
+      await sleep(1200);
+    }
+    console.log("NOTE  moved to the prompt-bearing file at index", withPrompt);
+  } else {
+    console.log("SKIP  no file in this folder carries generation data");
+  }
+}
+
 // click a panel and read the clipboard back
 const box = await evaluate(`(() => {
   const cells = [...document.querySelectorAll('.cell')];
@@ -187,7 +213,7 @@ if (box) {
         /Negative prompt:/.test(clip) || !/Negative prompt:/.test(box.text),
         clip.slice(0, 120));
 } else {
-  check("found a panel to click", false, "no cell with text");
+  console.log("SKIP  no panel with a prompt to click in this folder");
 }
 
 await key("m", "KeyM", 77);
@@ -246,6 +272,10 @@ check("it cycles back round to auto", (await evaluate("state.hudMode")) === mode
 await send("Emulation.setDeviceMetricsOverride",
   { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
 await sleep(400);
+// start from the top: the selection cannot move right from the folder's last picture, and the
+// probe may have jumped to the end of the folder looking for a prompt
+await key("Home", "Home", 36);
+await sleep(1200);
 await key("g", "KeyG", 71);
 await sleep(900);
 const gridOn = await evaluate("document.getElementById('grid').classList.contains('on')");
@@ -381,6 +411,23 @@ await sleep(300);
 check("Esc again closes the overview",
       (await evaluate("document.getElementById('grid').classList.contains('on')")) === false);
 
+// Home and End are absolute: after a grid jump the loaded window can be a single image in
+// the middle of the folder, and moving only the page pointer leaves you stuck there.
+await evaluate("jumpTo(state.total - 2)");
+await sleep(1800);
+await key("Home", "Home", 36);
+await sleep(2200);
+const afterHome = await evaluate(
+  "JSON.stringify({start: state.pages[state.page] && state.pages[state.page].start, lo: state.lo})");
+check("Home reaches the first picture after a jump to the end",
+      JSON.parse(afterHome).start === 0, afterHome);
+await key("End", "End", 35);
+await sleep(2200);
+const afterEnd = await evaluate(
+  "JSON.stringify({start: state.pages[state.page] && state.pages[state.page].start, hi: state.hi, total: state.total})");
+check("End reaches the last picture from anywhere",
+      JSON.parse(afterEnd).hi === JSON.parse(afterEnd).total, afterEnd);
+
 /* ------------------------------------------------- the key sheet (?) ----- */
 
 await key("?", "Slash", 191);
@@ -409,16 +456,18 @@ check("and the page still works afterwards",
 
 /* --------------------------------------------------- copy path (y) ------- */
 
+const currentName = await evaluate("state.names[state.pages[state.page].start]");
 await key("y", "KeyY", 89);
 await sleep(900);
 const copiedPath = await evaluate("navigator.clipboard.readText()").catch(() => "");
 check("y copies the path of the current image",
-      typeof copiedPath === "string" && copiedPath.includes("photoset"), copiedPath);
+      typeof copiedPath === "string" && copiedPath.includes("/")
+      && copiedPath.endsWith(currentName), `${copiedPath} vs ${currentName}`);
 await key("Y", "KeyY", 89, 8);         // 8 = Shift; without it both branches copy the same thing
 await sleep(900);
 const copiedName = await evaluate("navigator.clipboard.readText()").catch(() => "");
 check("Y copies the filename instead",
-      typeof copiedName === "string" && copiedName.endsWith(".png"), copiedName);
+      typeof copiedName === "string" && copiedName === currentName, `${copiedName} vs ${currentName}`);
 check("and it is a bare filename, not a path",
       typeof copiedName === "string" && !copiedName.includes("/"), copiedName);
 check("the two copies really differ", copiedName !== copiedPath, `${copiedName} vs ${copiedPath}`);

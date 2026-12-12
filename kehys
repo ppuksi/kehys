@@ -1416,6 +1416,7 @@ const state = {
   grid: false, gridStart: 0, gridSel: 0,     // the "g" overview
   sortBy: "name", help: false,
   epoch: 0,                      // bumped whenever the indices change meaning (sort, jump)
+  jumping: false,                // a window move is in flight (Home/End)
 };
 const CHUNK = 64;             // dimensions fetched per request
 const SWEEP_MAX = 4096;       // keep sizing the folder this far ahead of the page
@@ -2112,14 +2113,47 @@ function go(delta) {
   }
 }
 
-function first() {
+// Home and End are absolute, so they have to move the loaded window, not just the page
+// pointer: after a grid jump the window can be a single image in the middle of the folder.
+async function first() {
+  if (state.lo > 0 && !state.jumping) {
+    state.jumping = true;
+    try {
+      state.epoch++;
+      state.lo = 0;
+      state.hi = 0;
+      state.dims = [];
+      state.pages = [];
+      await ensureRange(0, Math.max(24, state.maxPer * 4));
+      reflow(0);
+    } finally {
+      state.jumping = false;
+    }
+    return;
+  }
   state.page = 0;
   render();
-  if (state.lo > 0) showHint("still preparing the earlier images…", 1500);
 }
 
-function last() {
-  if (state.hi < state.total) showHint("still preparing the rest of the folder…", 1500);
+async function last() {
+  if (state.hi < state.total && !state.jumping) {
+    state.jumping = true;
+    try {
+      state.epoch++;
+      const from = Math.max(0, state.total - Math.max(24, state.maxPer * 4));
+      state.lo = from;
+      state.hi = from;
+      state.dims = [];
+      state.pages = [];
+      await ensureRange(from, state.total - from);
+      reflow(from);
+    } finally {
+      state.jumping = false;
+    }
+    state.page = Math.max(0, state.pages.length - 1);
+    render();
+    return;
+  }
   state.page = state.pages.length - 1;
   render();
 }
