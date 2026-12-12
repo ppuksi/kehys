@@ -623,6 +623,9 @@ class State:
     def __init__(self, files: list[str], opts):
         self.files = files
         self.opts = opts
+        # the folder's order belongs to the server, not to the page: a reload must not
+        # claim "name" while the files are still sorted by mtime
+        self.sort_mode = getattr(opts, "sort", "name") or "name"
         self.started = time.monotonic()
         self.last_ping = time.monotonic()
         self.stopped = threading.Event()
@@ -833,6 +836,7 @@ class State:
     def resort(self, sort_mode: str) -> int:
         """Re-order the folder while it is open (`s`). Everything keyed by index goes."""
         self.files = sort_files(self.files, sort_mode)
+        self.sort_mode = sort_mode
         with self._lock:
             self._dims.clear()
             self._meta.clear()
@@ -868,6 +872,7 @@ class State:
             "minFill": self.opts.min_fill,
             "startIndex": self.start_index,
             "token": self.token,
+            "sort": self.sort_mode,
             "settings": self.settings_payload(),
         }
 
@@ -1258,6 +1263,7 @@ const state = {
   verified: new Set(),
   grid: false, gridStart: 0, gridSel: 0,     // the "g" overview
   sortBy: "name", help: false,
+  epoch: 0,                      // bumped whenever the indices change meaning (sort, jump)
 };
 const CHUNK = 64;             // dimensions fetched per request
 const SWEEP_MAX = 4096;       // keep sizing the folder this far ahead of the page
@@ -1514,6 +1520,7 @@ function moveGridSel(delta) {
 
 async function jumpTo(idx) {
   closeGrid();
+  state.epoch++;
   state.startIdx = idx;
   state.lo = idx;
   state.hi = idx;
@@ -1592,6 +1599,7 @@ async function cycleSort() {
     return;
   }
   state.sortBy = next;
+  state.epoch++;
   const m = await (await fetch("/api/list")).json();
   state.names = m.files;
   state.total = m.total;
@@ -1662,12 +1670,14 @@ async function ensureRange(from, count) {
   from = Math.max(0, Math.min(from, state.total));
   const n = Math.min(count, state.total - from);
   if (n <= 0) return;
-  const key = from + ":" + n;
+  const epoch = state.epoch;         // indices mean something else once this changes
+  const key = epoch + "@" + from + ":" + n;
   if (inflight.has(key)) return;
   inflight.add(key);
   try {
     const r = await fetch(`/api/dims?s=${from}&n=${n}`);
     const j = await r.json();
+    if (epoch !== state.epoch) return;   // a sort or a jump happened while we waited
     for (let k = 0; k < j.dims.length; k++) {
       const idx = j.start + k;
       const d = j.dims[k];
@@ -2022,6 +2032,7 @@ fetch("/api/list").then((r) => r.json()).then(async (m) => {
   state.minFill = m.minFill ?? 0.85;
   state.startIdx = m.startIndex || 0;
   state.token = m.token || "";
+  state.sortBy = m.sort || "name";
   if (m.settings) {                     // the layout knobs you last used
     state.minFill = m.settings.minFill ?? state.minFill;
     state.maxPer = m.settings.perPage ?? state.maxPer;

@@ -26,6 +26,15 @@ Changelog entries below this line say `folio` because that is what it was called
 answers a question the viewer already raised (which file is this, where am I in the folder,
 what can I press) rather than inventing a new mode.
 
+**Fixed while verifying them**
+- The manifest now carries `sort`, and the page adopts it. The server keeps its order across
+  page loads while the page started from `"name"`, so after one `s` a reload made the next `s`
+  a no-op. (`docs/DECISIONS.md` §12.)
+- A sizing answer that was in flight across a re-sort is discarded instead of applied: it
+  describes the old order, and applying it fits a picture with another picture's aspect.
+  Measured with `scripts/probe_sortrace.js`, which fails loudly without the guard: 24 of 24
+  dimensions wrong at the moment the late answer lands. (§13.)
+
 ## 0.14 — 2026-12-13
 
 **Added**

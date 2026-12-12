@@ -183,3 +183,39 @@ position, editing, slideshow timing. Each one is a mode; each one can be another
 
 **Would change it if**: a missing feature makes the tool unusable for a folder he actually
 has, which is a different bar from "would be nice".
+
+## 12. The folder's order belongs to the server, not to the page
+
+**Decision.** The manifest carries `sort`, and the page adopts it on load. `s` therefore
+continues the cycle the server is actually on.
+
+**Why.** The server keeps its order across page loads (it owns the file list), while the page
+started from a hard-coded `"name"`. After one `s`, a reload claimed "name" while the files were
+still sorted by mtime, so the next `s` re-sorted to mtime — the key appeared to do nothing.
+Found while trying to reproduce something else, which is the usual way these turn up.
+
+**Cost.** One more field in the manifest, and the client can no longer assume its own default.
+
+**Would change it if**: the order ever becomes a per-page choice, which would mean the sort key
+travels in the URL rather than living in the server.
+
+## 13. A late sizing answer is discarded, not trusted
+
+**Decision.** `ensureRange()` stamps each request with the current `state.epoch` and drops the
+answer if the epoch moved (a re-sort or a grid jump) while it was in flight.
+
+**Why.** Dimensions are keyed by index, and a re-sort makes every index mean a different file.
+An answer that was asked for before the sort describes the old order: applied afterwards, a
+picture is fitted with another picture's aspect ratio until something re-measures it.
+
+**How it was proved.** `scripts/probe_sortrace.js` asks the server for sizes immediately but
+hands the answer to the page two seconds later, then re-sorts mid-flight. With the guard the
+page compares 128 sizes after settling and finds 0 wrong; with the guard removed, the sample
+taken the moment the late answer lands shows **24 of 24 wrong**. A test that passes without the
+fix proves nothing, so the control run is part of the check.
+
+**Cost.** One integer, one comparison, and a guard whose only symptom is a slightly longer
+wait for correct sizes.
+
+**Would change it if**: never, on this design. Any state keyed by index that can be re-ordered
+needs the same treatment.

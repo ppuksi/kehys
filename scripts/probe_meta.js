@@ -51,6 +51,16 @@ await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 900, dev
 await send("Page.navigate", { url: VIEWER });
 await sleep(2500);
 
+// Start from the documented defaults: settings persist, so a second run of this probe would
+// otherwise begin where the first one left the text size and fail on "m + up enlarges".
+await evaluate(`fetch('/api/settings', { method: 'POST',
+  headers: { 'X-Kehys-Token': state.token },
+  body: JSON.stringify({ metaScale: 0.7, minFill: 0.85, perPage: 6, hud: 'auto' }) })
+  .then(() => location.reload())`);
+await sleep(2500);
+const defaultsBack = await evaluate("Math.round(state.metaScale * 100) / 100");
+check("the probe starts from the default text size", defaultsBack === 0.7, defaultsBack);
+
 const cells = await evaluate("document.querySelectorAll('.cell').length");
 const panels = await evaluate("document.querySelectorAll('.cell .meta').length");
 check("a panel exists inside every image", cells > 0 && panels === cells, `cells=${cells} panels=${panels}`);
@@ -302,6 +312,9 @@ check("Y copies the filename instead",
 
 /* ------------------------------------------------------- sort (s) -------- */
 
+// the server keeps the order across page loads, so start from a known one
+await evaluate("fetch('/api/sort', { method: 'POST', headers: { 'X-Kehys-Token': state.token }, body: JSON.stringify({ by: 'name' }) }).then(() => fetch('/api/list')).then((r) => r.json()).then((m) => { state.names = m.files; state.sortBy = m.sort; location.reload(); })");
+await sleep(2500);
 const total0 = await evaluate("state.total");
 const listBefore = await evaluate("state.names.join('|')");
 await key("s", "KeyS", 83);
@@ -329,6 +342,46 @@ await key("s", "KeyS", 83);
 await sleep(1500);
 check("and back round to name", (await evaluate("state.sortBy")) === "name",
       await evaluate("state.sortBy"));
+
+/* --------------------------- a re-sort while a sizing request is in flight */
+
+// Delay only the far-away sizing request, so its answer lands *after* the fresh one and
+// writes stale dimensions at indices that now mean different files.
+await evaluate(`(() => {
+  const real = window.fetch;
+  window.fetch = (u, o) => {
+    const s = String(u);
+    const m = /[?&]s=(\\d+)/.exec(s);
+    if (s.startsWith("/api/dims") && m && parseInt(m[1], 10) >= 8) {
+      return new Promise((res) => setTimeout(() => res(real(u, o)), 3000));
+    }
+    return real(u, o);
+  };
+  return true;
+})()`);
+await key("End", "End", 35);            // asks for dimensions of the last files (slow)
+await sleep(250);
+await key("s", "KeyS", 83);             // and re-sorts while that request is in the air
+await sleep(4200);
+const staleDims = await evaluate(`(async () => {
+  const j = await (await fetch('/api/dims?s=0&n=' + state.total)).json();
+  let bad = 0, checked = 0;
+  for (let k = 0; k < j.dims.length; k++) {
+    const d = j.dims[k], mine = state.dims[j.start + k];
+    if (!d || !mine || mine.guess) continue;
+    checked++;
+    if (d[0] !== mine.w || d[1] !== mine.h) bad++;
+  }
+  return { bad, checked };
+})()`);
+check("a re-sort is not corrupted by a late sizing response for the old order",
+      staleDims.bad === 0, JSON.stringify(staleDims));
+await key("s", "KeyS", 83);
+await sleep(1300);
+await key("s", "KeyS", 83);
+await sleep(1300);
+check("the folder ends in name order again",
+      (await evaluate("state.sortBy")) === "name", await evaluate("state.sortBy"));
 
 console.log("");
 console.log(fails ? `${fails} FAILED` : "ALL PANEL CHECKS PASSED");
