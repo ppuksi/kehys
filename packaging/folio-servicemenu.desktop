@@ -1,0 +1,15 @@
+[Desktop Entry]
+Actions=openFolio
+Type=Service
+Name=Folio
+Name[fi]=Folio
+MimeType=inode/directory;image/jpeg;image/png;image/webp;image/avif;image/gif;image/bmp;image/tiff;
+Icon=folio
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+X-KDE-Priority=TopLevel
+
+[Desktop Action openFolio]
+Name=View in Folio
+Name[fi]=Näytä Folioissa
+Icon=folio
+Exec=folio %F

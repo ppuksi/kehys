@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#6db8ff"/>
+      <stop offset="1" stop-color="#2a63d8"/>
+    </linearGradient>
+    <linearGradient id="cell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a8bf5"/>
+      <stop offset="1" stop-color="#2657c4"/>
+    </linearGradient>
+  </defs>
+
+  <!-- tile -->
+  <rect x="16" y="16" width="480" height="480" rx="96" fill="url(#tile)"/>
+
+  <!-- a folio page with a folded corner -->
+  <path d="M116 64 H352 L424 136 V420 a28 28 0 0 1 -28 28 H116 a28 28 0 0 1 -28 -28
+           V92 a28 28 0 0 1 28 -28 Z" fill="#f8fbff"/>
+  <path d="M352 64 L424 136 H376 a24 24 0 0 1 -24 -24 Z" fill="#c3d7f5"/>
+
+  <!-- one justified row: a wide picture and a tall one -->
+  <rect x="116" y="168" width="196" height="224" rx="14" fill="url(#cell)"/>
+  <rect x="328" y="168" width="64" height="224" rx="14" fill="url(#cell)" opacity="0.78"/>
+</svg>

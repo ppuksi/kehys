@@ -1,0 +1,159 @@
+# folio
+
+A folder of pictures, shown as **pages**: each screen holds the largest number of
+complete, uncropped images that still fills it, chosen from their real aspect ratios.
+Arrow keys page through the folder.
+
+Two square photos per screen, three tall portraits, five filmstrips, two stacked
+panoramas, one 19:9 wallpaper. You do not configure that, and you never tune a row
+height. That is the whole idea.
+
+```
+folio ~/Pictures/2026-06            # a folder
+folio photo.jpg                     # that folder, opened at that photo
+folio -r ~/Pictures                 # walk subfolders (a flat folder with no images
+                                    #   walks them anyway rather than refusing to start)
+folio --files-only a.jpg b.png      # exactly these files
+```
+
+## The rule
+
+For the image at index *i*, folio tries n = 1..`--per-page` (default 6) and keeps the
+**largest n whose single row still covers at least `--min-fill` of the screen**
+(default 85 %). A page is one justified row. If no single row clears that bar, it takes
+the largest *two-row* arrangement that does, which is what stacked panoramas and mixed
+folders need. If nothing clears it, it takes the fullest arrangement available and you
+get a slightly emptier page rather than a crash.
+
+Nothing is ever cropped or stretched, and the count is quantised into discrete pages
+rather than a scrolling grid. `--min-fill 0.75` packs more, smaller images per screen;
+`[` and `]` change it live.
+
+## Install
+
+```sh
+./install.sh
+```
+
+That copies the script to `~/.local/bin/folio`, installs the icon set, the application
+entry (so folio appears in *Open With* for folders and images) and the Dolphin
+right-click action **View in Folio**. It is idempotent and only rewrites the executable
+path in the `.desktop` files.
+
+Requirements: **Python 3.10+**, **Pillow**, and ideally a **Chromium-based browser**.
+Pillow is what makes the whole idea work: without it every image is laid out as 3:2 and
+folio says so on startup. folio serves the folder on loopback and drives a Chromium
+`--app` window with its own cached profile (`~/.cache/folio/chrome`, kept so repeat opens
+are fast), so it never touches your everyday browser; if no Chromium-family binary is
+found it falls back to `webbrowser.open`. On KDE Wayland it also raises the app you click
+through to via KWin scripting; elsewhere that step is skipped.
+
+## Keys
+
+| | |
+|---|---|
+| `→` `←` `↑` `↓` `space` `PgUp/PgDn` `n` `p` | page (also mouse wheel, or click the empty background) |
+| `Home` `End` | first / last page |
+| `1`–`9` | max images per screen |
+| `[` `]` | pack tighter / bigger |
+| `m` | metadata panel (pixel size, bytes, format, EXIF) |
+| hover an image | same panel, after ~0.6 s |
+| click an image | open it in your default image app |
+| `o` | open this page's first image |
+| `f` / `Esc` | fullscreen on / off (`Esc` is the browser's own fullscreen exit) |
+| `z` | pixelated resampling for pixel art |
+| `i` | re-flash the status line |
+| `q` | quit |
+
+`z` only changes how the browser samples the bitmap. If you are looking at large pixel
+art, pass `--shrink 0`: folio downscales anything past 2600 px before sending it, and no
+CSS can undo that.
+
+## Metadata
+
+`m` pins a grey panel with the file's size in pixels and bytes, its format, its modified
+time, and the EXIF fields worth reading: camera, model, lens, exposure, aperture, ISO,
+focal length, taken date. Hovering any image shows the same for that one. A file the
+image library cannot open says so instead of inventing a pixel size.
+
+## Options
+
+| | |
+|---|---|
+| `-n`, `--per-page {1..9}` | max images on one screen (default 6) |
+| `-f`, `--min-fill` | minimum screen area a page must cover (default 0.85) |
+| `-r`, `--recursive` | walk subfolders |
+| `-s`, `--sort name\|mtime\|size` | order (default name, natural: `img10` after `img9`) |
+| `--shrink N` | downscale files longer than N px before sending (default 2600, `0` = never) |
+| `-p`, `--port N` | fixed port (default 0 = the kernel picks a free one) |
+| `--browser CMD` | browser to drive (default: autodetect Chromium family, then your default) |
+| `--opener CMD` | what a click opens (default `xdg-open`, e.g. `--opener gwenview`) |
+| `--files-only` | show exactly the files given, not their folder |
+| `--no-open` | serve and print the URL, do not open a window |
+| `--idle N` | exit after N idle seconds with no viewer (default 45, `0` = never) |
+| `--list` | print the resolved file list and exit (`*` marks the start image) |
+
+Videos in the folder are skipped and counted. When you open a single image, that image
+is outlined so you can see where you came in.
+
+## Speed
+
+Opening a folder does not size it up front. Names come from one directory read;
+dimensions stream in as pages need them, in chunks, with a 16-thread reader, a persistent
+cache (`~/.cache/folio/dims.sqlite`) and a background sweep that keeps paging paid for.
+
+Measured on the author's box, 2 532 images on an sshfs mount: the page is painted in
+**165 ms** with a warm cache (322 ms cold), and the whole folder finishes sizing in 1–8 s
+behind you. `scripts/probe_speed.js` reproduces that on your own folder, which is the
+number that matters.
+
+Images are served `no-cache` with an ETag, so a re-exported crop shows up on the next
+page turn instead of an hour later, and a repeat render is still a 304. The cache stores
+the file size it measured, so a file re-exported over the same path is noticed and the
+page is re-laid instead of silently keeping the old aspect ratio.
+
+## Honest notes
+
+- **Prior art.** Comic readers have shown one wide page or two portrait pages since
+  Comix/MComix, and the "justified layout" maths (equal-height rows, native aspect, no
+  cropping) is everywhere from Flickr to every gallery plugin. folio's own bit is small:
+  making the screen-fill ratio the objective and the image count the variable, then
+  paging that. If you know MComix, think of this as that heuristic opened up from {1,2}
+  to {1..6} for ordinary photo folders.
+- **The name.** `folio` is taken on PyPI, npm and in the AUR, and there are several
+  photo-gallery repos using it. This is a personal tool; if it is ever published, the
+  name goes first. (The research behind that claim is in `docs/`.)
+- **The window is a browser.** That is the price for responsive packing with no GUI
+  toolkit dependency, and it means no renderer that is not a browser.
+- **The server** binds 127.0.0.1 (ephemeral port by default), refuses a non-loopback
+  `Host` on every route, never takes a path from a request (routes are index-keyed and
+  bounds-checked), and the mutating routes need POST plus a per-run token, so another
+  page in your browser cannot drive it.
+- **Formats.** Whatever Pillow can open can be transcoded for display, so TIFF, HEIC and
+  friends show up even though browsers cannot decode them natively. Animated GIF and
+  WebP are shown as their first frame by the browser.
+
+## Tests
+
+```sh
+python3 scripts/test_layout.py     # the 85 % rule and the packing cases (needs node)
+python3 scripts/test_server.py     # dimensions, repair, metadata, token gate, ETag, Host
+node scripts/audit_geometry.js 9333 http://127.0.0.1:PORT/?noclose   # live DOM geometry
+node scripts/probe_speed.js 9333 "http://127.0.0.1:PORT/?noclose"    # time to first page
+node scripts/probe_anchor.js 9333 "http://127.0.0.1:PORT/?noclose"   # stays on your picture
+node scripts/probe_meta.js 9333 "http://127.0.0.1:PORT/?noclose"     # the metadata panel
+```
+
+The two python suites need no browser. The rest drive a headless Chromium over the
+DevTools protocol; start one with
+`google-chrome --headless=new --remote-debugging-port=9333 about:blank`. Add `?noclose`
+to the viewer URL or the pagehide beacon shuts the server down mid-test.
+
+## Cache
+
+`~/.cache/folio/dims.sqlite` holds path → (w, h, size). Delete it to force a full
+re-measure. That is rarely needed now that the size is stamped, but it is harmless.
+
+## License
+
+MIT, see `LICENSE`.

@@ -1,0 +1,65 @@
+#!/bin/sh
+# Install folio for the current user: binary, icons, Dolphin service menu, app entry.
+# Idempotent; re-run after pulling a new version.
+set -eu
+
+SRC=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+BIN="${HOME}/.local/bin"
+ICONS="${HOME}/.local/share/icons/hicolor"
+APPS="${HOME}/.local/share/applications"
+SERVICEMENU="${HOME}/.local/share/kio/servicemenus"
+
+# Check every asset before touching the target: a broken checkout should not leave a
+# half-install (binary in place, icons missing).
+for f in "$SRC/folio" "$SRC/icons/folio.svg" "$SRC/packaging/folio.desktop" \
+         "$SRC/packaging/folio-servicemenu.desktop"; do
+    [ -r "$f" ] || { echo "install.sh: missing $f" >&2; exit 1; }
+done
+for size in 16 22 32 48 64 128; do
+    [ -r "$SRC/icons/folio-${size}.png" ] || {
+        echo "install.sh: missing icon ${size}px" >&2; exit 1; }
+done
+
+mkdir -p "$BIN" "$APPS" "$SERVICEMENU"
+
+install -m 755 "$SRC/folio" "$BIN/folio"
+echo "installed $BIN/folio"
+
+for size in 16 22 32 48 64 128; do
+    dir="$ICONS/${size}x${size}/apps"
+    mkdir -p "$dir"
+    install -m 644 "$SRC/icons/folio-${size}.png" "$dir/folio.png"
+done
+mkdir -p "$ICONS/scalable/apps"
+install -m 644 "$SRC/icons/folio.svg" "$ICONS/scalable/apps/folio.svg"
+gtk-update-icon-cache -f -t "$ICONS" >/dev/null 2>&1 || true
+echo "installed icons"
+
+# Only the executable is rewritten, so any other token on the Exec line (like %F)
+# survives and a weird $HOME cannot corrupt the replacement.
+sed "s|^Exec=[^ ]*|Exec=${BIN}/folio|" "$SRC/packaging/folio.desktop" > "$APPS/folio.desktop"
+sed "s|^Exec=[^ ]*|Exec=${BIN}/folio|" "$SRC/packaging/folio-servicemenu.desktop" \
+    > "$SERVICEMENU/folio.desktop"
+update-desktop-database "$APPS" >/dev/null 2>&1 || true
+kbuildsycoca6 --noincremental >/dev/null 2>&1 || kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
+echo "installed desktop entries (Dolphin: right-click a folder -> View in Folio)"
+
+case ":$PATH:" in
+    *":$BIN:"*) ;;
+    *) echo "note: $BIN is not on PATH; add it or call $BIN/folio directly" ;;
+esac
+
+# Warnings only: folio still runs without these, just worse.
+command -v python3 >/dev/null 2>&1 || echo "warning: python3 not found" >&2
+python3 -c 'import PIL' 2>/dev/null || \
+    echo "warning: Pillow not installed - image sizes cannot be read, every page becomes 3:2" >&2
+if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && \
+   ! command -v chromium-browser >/dev/null 2>&1 && ! command -v brave-browser >/dev/null 2>&1; then
+    echo "warning: no Chromium-based browser found - folio will fall back to your default browser" >&2
+fi
+
+cat <<'EOF'
+
+requirements: python3 (3.10+), Pillow, and any Chromium-based browser for the window
+try:          folio ~/Pictures       (or right-click a folder in Dolphin)
+EOF

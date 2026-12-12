@@ -1,0 +1,1484 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""
+folio — aspect-aware, keyboard-paginated image viewer.
+
+Instead of a uniform thumbnail grid or one-image-at-a-time, folio fills each
+*screen* with as many images as fit pleasantly for their aspect ratio: two
+square/blocky images, three tall ones, five filmstrip-wide ones -- decided per
+page from real image dimensions, never a fixed cell size.
+
+  folio ~/Pictures/some-folder        # arrow keys page through it
+  folio photo.jpg                     # the photo's folder, opened at that photo
+  folio -n 4 -r ~/Pictures            # cap 4 per screen, recursive
+  folio --files-only a.jpg b.jpg      # exactly these files, no folder scan
+
+Keys:  -> / <- / space / PgUp / PgDn  page      Home / End  first / last
+       f  fullscreen     Esc  leave fullscreen     1..9  max images per screen
+       [ / ]  pack more / bigger images     z  pixel-perfect (no smoothing)
+       i  info        o  open this page's first image     q  quit
+       click an image = open it in your image app (gwenview); click background = next
+
+Stdlib only. Uses Python's PIL (if present) to read dimensions, EXIF rotation
+and to downscale big files for snappy rendering.
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import hashlib
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+# --------------------------------------------------------------------------- #
+# discovery
+# --------------------------------------------------------------------------- #
+
+IMG_EXTS = {
+    ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".webp", ".gif", ".bmp",
+    ".avif", ".tif", ".tiff", ".heic", ".jxl",
+}
+
+MIME = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jpe": "image/jpeg",
+    ".jfif": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+    ".gif": "image/gif", ".bmp": "image/bmp", ".avif": "image/avif",
+    ".tif": "image/tiff", ".tiff": "image/tiff", ".heic": "image/heic",
+    ".jxl": "image/jxl",
+}
+
+VIDEO_EXTS = {
+    ".mp4", ".m4v", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".flv", ".mpg",
+    ".mpeg", ".ts", ".m2ts", ".mts", ".vob", ".3gp", ".ogv", ".mpv",
+}
+
+FALLBACK_RATIO = (3, 2)  # layout placeholder when dimensions cannot be read
+
+# Chromium cannot put these in an <img> at all, so they get transcoded whatever their
+# size; serving one raw gives a blank cell with no error anywhere.
+TRANSCODE_ALWAYS = {".tif", ".tiff", ".heic", ".heif", ".jxl", ".jp2"}
+PAYLOAD_CACHE_MAX = 64   # resized images kept in RAM (LRU)
+
+
+def natural_key(name: str):
+    """'img10.jpg' sorts after 'img9.jpg'."""
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
+
+
+def to_path(p: str) -> str:
+    """Accept plain paths and file:// URLs (what KIO hands to a .desktop Exec)."""
+    if p.startswith("file://"):
+        return unquote(urlparse(p).path)
+    return os.path.abspath(os.path.expanduser(p))
+
+
+def collect(paths: list[str], recursive: bool, sort_mode: str) -> tuple[list[str], int]:
+    """Resolve arguments to image files. Returns (files, videos_skipped)."""
+    files: list[str] = []
+    skipped = 0
+    for p in paths:
+        p = to_path(p)
+        if os.path.isdir(p):
+            if recursive:
+                for root, dirs, names in os.walk(p):
+                    dirs[:] = [d for d in dirs if not d.startswith(".")]
+                    for n in names:
+                        if n.startswith("."):
+                            continue
+                        ext = os.path.splitext(n)[1].lower()
+                        if ext in IMG_EXTS:
+                            files.append(os.path.join(root, n))
+                        elif ext in VIDEO_EXTS:
+                            skipped += 1
+            else:
+                for n in os.listdir(p):
+                    if n.startswith("."):
+                        continue
+                    full = os.path.join(p, n)
+                    if not os.path.isfile(full):
+                        continue
+                    ext = os.path.splitext(n)[1].lower()
+                    if ext in IMG_EXTS:
+                        files.append(full)
+                    elif ext in VIDEO_EXTS:
+                        skipped += 1
+        elif os.path.isfile(p):
+            # an explicitly named file still has to be an image: a video or a PDF
+            # would only produce a blank cell
+            ext = os.path.splitext(p)[1].lower()
+            if ext in IMG_EXTS:
+                files.append(p)
+            elif ext in VIDEO_EXTS:
+                skipped += 1
+
+    seen, out = set(), []
+    for f in files:
+        if f not in seen:
+            seen.add(f)
+            out.append(f)
+
+    if sort_mode == "mtime":
+        out.sort(key=lambda f: (os.path.getmtime(f), natural_key(os.path.basename(f))))
+    elif sort_mode == "size":
+        out.sort(key=os.path.getsize)
+    else:
+        out.sort(key=lambda f: (natural_key(os.path.dirname(f)),
+                                natural_key(os.path.basename(f))))
+    return out, skipped
+
+
+def dimensions(path: str) -> tuple[int, int]:
+    """Pixel size as the *browser* will display it (EXIF rotation applied)."""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            w, h = im.size
+            try:
+                orientation = im.getexif().get(274, 1)
+            except Exception:
+                orientation = 1
+            if orientation in (5, 6, 7, 8):
+                w, h = h, w
+            return int(w), int(h)
+    except Exception:
+        return 0, 0      # unknown, not 3:2: a fallback presented as a measurement is a lie
+
+
+def dims_and_size(path: str) -> tuple[int, int, int]:
+    """(width, height, bytes) in one pass: the size is what lets the cache notice
+    a file that was re-exported over itself."""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        size = 0
+    w, h = dimensions(path)
+    return w, h, size
+
+
+EXIF_LABELS = {
+    271: "Camera", 272: "Model", 42036: "Lens", 305: "Software",
+    33434: "Exposure", 33437: "Aperture", 34855: "ISO", 37386: "Focal length",
+    37380: "Exposure bias", 36867: "Taken", 36868: "Digitised",
+}
+
+
+def _fmt_rational(value) -> str:
+    """1/250 rather than (1, 250): Pillow hands back IFDRational in one path and a
+    plain (numerator, denominator) tuple in another."""
+    try:
+        if isinstance(value, (tuple, list)) and len(value) == 2:
+            num, den = float(value[0]), float(value[1])
+        elif hasattr(value, "numerator"):
+            num, den = float(value.numerator), float(value.denominator)
+        else:
+            return f"{float(value):g}"
+        if not den:
+            return f"{num:g}"
+        if num == 1:
+            return f"1/{den:g}"
+        if den == 1:
+            return f"{num:g}"
+        return f"{num / den:.4g}"
+    except Exception:
+        return str(value)
+
+
+def _fmt_text(value) -> str:
+    """EXIF ASCII comes back as str or bytes depending on whoever wrote the tag."""
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("utf-8", "replace").rstrip("\x00").strip()
+    return str(value)
+
+
+def read_exif(im) -> dict:
+    """The handful of tags people actually read, already formatted."""
+    out: dict[str, str] = {}
+    tags: dict = {}
+    try:
+        exif = im.getexif()
+        tags.update(dict(exif))
+        tags.update(dict(exif.get_ifd(0x8769)))      # the EXIF sub-IFD holds most of them
+    except Exception:
+        return out
+    for tag, label in EXIF_LABELS.items():
+        if tag not in tags or label in out:
+            continue
+        try:
+            val = tags[tag]
+            if tag == 33434:
+                out[label] = _fmt_rational(val) + " s"
+            elif tag == 33437:
+                out[label] = "f/" + _fmt_rational(val)
+            elif tag == 37386:
+                out[label] = _fmt_rational(val) + " mm"
+            elif tag == 37380:
+                out[label] = _fmt_rational(val)
+            elif tag in (36867, 36868):
+                out[label] = _fmt_text(val).replace(":", "-", 2)
+            else:
+                text = _fmt_text(val).strip()
+                if text:
+                    out[label] = text
+        except Exception:
+            continue
+    return out
+
+
+def open_external(target: str, opener: str = "") -> str:
+    """Hand the file to the default image app (or to the --opener command)."""
+    cmd = shlex.split(opener) if opener else ["xdg-open"]
+    cmd.append(target)
+    try:
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError as exc:
+        return f"error: {exc}"
+    # Some viewers (Gwenview here) restore a *minimized* window state from their
+    # saved geometry, so the file would open behind everything. Bring it forward.
+    threading.Thread(target=raise_window, args=(os.path.basename(target),),
+                     daemon=True).start()
+    return " ".join(shlex.quote(c) for c in cmd)
+
+
+RAISE_JS = """// folio: bring the window for the file we just opened to the front
+const needle = %(needle)s;
+for (const w of workspace.windowList()) {
+  const cap = (w.caption || "").toLowerCase();
+  if (cap.indexOf(needle) >= 0) {
+    w.minimized = false;
+    workspace.activeWindow = w;
+    print("folio raised " + w.caption);
+  }
+}
+"""
+
+
+def raise_window(needle: str, delay: float = 1.3) -> None:
+    """Wayland gives no xdotool; drive KWin's scripting interface instead.
+
+    One script, loaded once and unloaded after it runs: the earlier retry loop loaded
+    the same script four times and left every instance alive for the session.
+    """
+    if not os.environ.get("WAYLAND_DISPLAY") or not shutil.which("qdbus6"):
+        return
+    path = os.path.join(tempfile.gettempdir(), f"folio-raise-{os.getpid()}.js")
+    try:
+        with open(path, "w") as fh:
+            fh.write(RAISE_JS % {"needle": json.dumps(needle.lower())})
+    except OSError:
+        return
+    dbus = ["qdbus6", "org.kde.KWin", "/Scripting"]
+    try:
+        time.sleep(delay)               # let the viewer map its window first
+        out = subprocess.run(dbus + ["org.kde.kwin.Scripting.loadScript", path],
+                             capture_output=True, text=True, timeout=5)
+        script_id = (out.stdout or "").strip()
+        subprocess.run(dbus + ["org.kde.kwin.Scripting.start"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        if script_id.isdigit():
+            subprocess.run(["qdbus6", f"/Scripting/Script{script_id}",
+                            "org.kde.kwin.Script.unload"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+# --------------------------------------------------------------------------- #
+# server
+# --------------------------------------------------------------------------- #
+
+class DimStore:
+    """Persistent path -> (w, h) cache, stamped with the file size it was read at.
+
+    Dimensions are the expensive part of opening a big folder (one header read per
+    image, which over sshfs is one round trip per file), so they are cached on disk
+    and reused without a stat. The size is stored alongside so an image that is
+    re-exported over itself can be detected and re-measured instead of silently
+    keeping the old aspect ratio. Delete ~/.cache/folio/dims.sqlite to force a
+    full rebuild.
+    """
+
+    def __init__(self, path: str):
+        self.path = path
+        self.conn = None
+        self.lock = threading.Lock()
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            self.conn = sqlite3.connect(path, check_same_thread=False, timeout=5)
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute(
+                "CREATE TABLE IF NOT EXISTS dims (path TEXT PRIMARY KEY, w INTEGER, "
+                "h INTEGER, size INTEGER)")
+            cols = {row[1] for row in self.conn.execute("PRAGMA table_info(dims)")}
+            if "size" not in cols:                      # migrate an older cache in place
+                self.conn.execute("ALTER TABLE dims ADD COLUMN size INTEGER")
+            self.conn.commit()
+        except Exception:
+            self.conn = None
+
+    def get_many(self, paths: list[str]) -> dict[str, tuple[int, int, int]]:
+        if not self.conn or not paths:
+            return {}
+        out: dict[str, tuple[int, int, int]] = {}
+        try:
+            with self.lock:
+                cur = self.conn.cursor()
+                for chunk_at in range(0, len(paths), 500):
+                    chunk = paths[chunk_at:chunk_at + 500]
+                    marks = ",".join("?" * len(chunk))
+                    cur.execute(f"SELECT path, w, h, size FROM dims WHERE path IN ({marks})",
+                                chunk)
+                    for p, w, h, size in cur.fetchall():
+                        out[p] = (int(w), int(h), int(size or 0))
+        except Exception:
+            return out
+        return out
+
+    def put_many(self, rows: list[tuple[str, int, int, int]]) -> None:
+        if not self.conn or not rows:
+            return
+        try:
+            with self.lock:
+                self.conn.executemany(
+                    "INSERT OR REPLACE INTO dims (path, w, h, size) VALUES (?, ?, ?, ?)", rows)
+                self.conn.commit()
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        if not self.conn:
+            return
+        try:
+            with self.lock:
+                self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                self.conn.close()
+        except Exception:
+            pass
+        self.conn = None
+
+
+class State:
+    def __init__(self, files: list[str], opts):
+        self.files = files
+        self.opts = opts
+        self.started = time.monotonic()
+        self.last_ping = time.monotonic()
+        self.stopped = threading.Event()
+        self.start_index = 0
+        self.dirs = sorted({os.path.dirname(f) for f in files})
+        self.title = (os.path.basename(self.dirs[0]) if len(self.dirs) == 1
+                      else f"{len(self.files)} images")
+        self._dims: dict[int, tuple[int, int, int]] = {}   # idx -> (w, h, size_at_read)
+        self._cache: "OrderedDict[int, tuple[bytes, str]]" = OrderedDict()
+        self._meta: dict[int, dict] = {}
+        self.token = secrets.token_urlsafe(18)             # mutating routes need it
+        self._lock = threading.Lock()
+        cache_root = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+        self.store = DimStore(os.path.join(cache_root, "folio", "dims.sqlite"))
+        self.pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="dims")
+        self.httpd: ThreadingHTTPServer | None = None
+
+    def dims_range(self, start: int, count: int) -> list[list[int]]:
+        """Dimensions for files[start:start+count], reading only what is unknown.
+
+        Cache first (memory, then sqlite), the rest in parallel: over a network
+        mount the latency per file dominates, so 16 at a time beats a serial scan.
+        """
+        start = max(0, start)
+        paths = self.files[start:start + count]
+        if not paths:
+            return []
+        with self._lock:
+            known = {i: self._dims[i] for i in range(start, start + len(paths))
+                     if i in self._dims}
+        missing = [(i, p) for i, p in zip(range(start, start + len(paths)), paths)
+                   if i not in known]
+        if missing:
+            stored = self.store.get_many([p for _, p in missing])
+            todo: list[tuple[int, str]] = []
+            for i, p in missing:
+                if p in stored:
+                    known[i] = stored[p]
+                else:
+                    todo.append((i, p))
+            if todo:
+                fresh: list[tuple[str, int, int, int]] = []
+                try:
+                    results = list(self.pool.map(
+                        lambda ip: (ip[0],) + dims_and_size(ip[1]), todo))
+                except Exception:
+                    results = [(i,) + (0, 0, 0) for i, _ in todo]
+                for i, w, h, size in results:
+                    known[i] = (w, h, size)
+                    fresh.append((self.files[i], w, h, size))
+                self.store.put_many(fresh)
+            with self._lock:
+                self._dims.update(known)
+        return [[known[i][0], known[i][1]] for i in range(start, start + len(paths))]
+
+    def verify(self, idxs: list[int]) -> dict[int, list[int]]:
+        """Cheap re-check of the files on screen: if a file's size changed since it was
+        measured, its dimensions are re-read and the correction is returned.
+
+        This is what stops a re-exported image from keeping its old aspect ratio and
+        quietly mis-filling the page.
+        """
+        fixed: dict[int, list[int]] = {}
+        for idx in idxs:
+            if not 0 <= idx < len(self.files):
+                continue
+            path = self.files[idx]
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                continue
+            with self._lock:
+                cached = self._dims.get(idx)
+            if cached is not None and cached[2] == size and size > 0 and cached[0] > 0:
+                continue
+            w, h = dimensions(path)
+            with self._lock:
+                self._dims[idx] = (w, h, size)
+            self.store.put_many([(path, w, h, size)])
+            if w > 0 and (cached is None or (cached[0], cached[1]) != (w, h)):
+                fixed[idx] = [w, h]
+        return fixed
+
+    def meta(self, idx: int) -> dict:
+        """Everything worth showing about one image, EXIF included when present."""
+        with self._lock:
+            if idx in self._meta:
+                return self._meta[idx]
+        path = self.files[idx]
+        info: dict = {"name": os.path.basename(path), "path": path}
+        try:
+            st = os.stat(path)
+            info["bytes"] = st.st_size
+            info["mtime"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))
+        except OSError:
+            pass
+        w, h, _ = self._dims.get(idx, (0, 0, 0))
+        if w:
+            info["w"], info["h"] = w, h
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                info.setdefault("w", im.size[0])
+                info.setdefault("h", im.size[1])
+                info["format"] = im.format
+                info["mode"] = im.mode
+                exif = read_exif(im)
+                if exif:
+                    info["exif"] = exif
+        except Exception:
+            pass
+        with self._lock:
+            self._meta[idx] = info
+        return info
+
+    def payload(self, idx: int) -> tuple[bytes, str]:
+        """Original bytes when small enough, else a cached downscale.
+
+        The downscale cache is an LRU: browsing a 2000-image folder must not end up
+        holding 2000 resized copies in RAM.
+        """
+        path = self.files[idx]
+        ext = os.path.splitext(path)[1].lower()
+        mime = MIME.get(ext, "application/octet-stream")
+        max_edge = self.opts.shrink
+        transcode = ext in TRANSCODE_ALWAYS
+        try:
+            if not transcode and (max_edge <= 0 or os.path.getsize(path) <= 900_000):
+                with open(path, "rb") as fh:
+                    return fh.read(), mime
+        except OSError:
+            return b"", mime
+
+        with self._lock:
+            if idx in self._cache:
+                self._cache.move_to_end(idx)
+                return self._cache[idx]
+
+        from PIL import Image, ImageOps
+        with Image.open(path) as im:
+            im = ImageOps.exif_transpose(im)
+            if max_edge > 0 and max(im.size) > max_edge:
+                im.thumbnail((max_edge, max_edge), Image.LANCZOS)
+            buf = io.BytesIO()
+            if im.mode in ("RGBA", "LA", "P"):
+                im.convert("RGBA").save(buf, "PNG", optimize=True)
+                data, mime = buf.getvalue(), "image/png"
+            else:
+                im.convert("RGB").save(buf, "JPEG", quality=90, subsampling=0)
+                data, mime = buf.getvalue(), "image/jpeg"
+        with self._lock:
+            self._cache[idx] = (data, mime)
+            while len(self._cache) > PAYLOAD_CACHE_MAX:
+                self._cache.popitem(last=False)
+        return data, mime
+
+    def manifest(self) -> dict:
+        """Names only: dimensions arrive lazily from /api/dims as pages need them."""
+        return {
+            "title": self.title,
+            "files": [os.path.basename(f) for f in self.files],
+            "total": len(self.files),
+            "maxPerPage": self.opts.per_page,
+            "minFill": self.opts.min_fill,
+            "startIndex": self.start_index,
+            "token": self.token,
+        }
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "folio"
+    protocol_version = "HTTP/1.1"
+
+    @property
+    def state(self) -> State:
+        return self.server.state  # type: ignore[attr-defined]
+
+    def log_message(self, fmt, *args):  # keep the terminal quiet
+        pass
+
+    def _send(self, code: int, body: bytes, ctype: str, cache: str = "no-store",
+              etag: str = ""):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        if etag:
+            self.send_header("ETag", etag)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        path = url.path
+        self.state.last_ping = time.monotonic()
+        if not self._loopback_host():
+            # DNS rebinding: a page that resolves its own name to 127.0.0.1 would
+            # otherwise read /api/meta and every thumbnail.
+            return self._send(403, b"bad host", "text/plain")
+        if path in ("/", "/index.html"):
+            return self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+        if path == "/api/list":
+            body = json.dumps(self.state.manifest()).encode()
+            return self._send(200, body, "application/json")
+        if path == "/api/dims":
+            q = parse_qs(url.query)
+            try:
+                start = max(0, int(q.get("s", ["0"])[0]))
+                count = int(q.get("n", ["64"])[0])
+            except ValueError:
+                return self._send(400, b"bad range", "text/plain")
+            count = max(1, min(count, 512))
+            dims = self.state.dims_range(start, count)
+            return self._send(200, json.dumps({"start": start, "dims": dims}).encode(),
+                              "application/json")
+        if path == "/api/meta":
+            q = parse_qs(url.query)
+            try:
+                idx = int(q.get("i", ["-1"])[0])
+                if not 0 <= idx < len(self.state.files):
+                    raise ValueError
+            except ValueError:
+                return self._send(400, b"bad index", "text/plain")
+            return self._send(200, json.dumps(self.state.meta(idx)).encode(),
+                              "application/json")
+        if path == "/api/verify":
+            q = parse_qs(url.query)
+            try:
+                idxs = [int(x) for x in q.get("i", [""])[0].split(",") if x.strip()]
+            except ValueError:
+                return self._send(400, b"bad index list", "text/plain")
+            fixed = self.state.verify(idxs[:24])
+            return self._send(200, json.dumps({"fixed": fixed}).encode(),
+                              "application/json")
+        if path == "/ping":
+            return self._send(200, b"ok", "text/plain")
+        if path == "/favicon.ico":
+            return self._send(204, b"", "image/x-icon")
+        if path.startswith("/img/"):
+            try:
+                idx = int(unquote(path[5:]))
+                if not 0 <= idx < len(self.state.files):
+                    raise ValueError
+            except ValueError:
+                return self._send(400, b"bad index", "text/plain")
+            try:
+                data, mime = self.state.payload(idx)
+            except Exception:  # undecodable file: report, don't die
+                return self._send(500, b"cannot read this image", "text/plain")
+            # Revalidate rather than trust a one-hour cache: a re-exported crop must
+            # show up on the next page turn, not an hour later.
+            tag = '"%s"' % hashlib.sha1(data).hexdigest()[:16]
+            if self.headers.get("If-None-Match") == tag:
+                self.send_response(304)
+                self.send_header("ETag", tag)
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                return
+            return self._send(200, data, mime, cache="no-cache", etag=tag)
+        self._send(404, b"not found", "text/plain")
+
+    def _loopback_host(self) -> bool:
+        host = (self.headers.get("Host") or "").lower()
+        return host.startswith("127.0.0.1:") or host.startswith("localhost:")
+
+    def _authorised(self, url) -> bool:
+        """Mutating routes are POST-only, need the session token, and must be aimed at
+        loopback. The token is unreadable from another origin (no CORS), so a random
+        web page cannot drive /open or shut the viewer down."""
+        if not self._loopback_host():
+            return False
+        token = self.headers.get("X-Folio-Token") or parse_qs(url.query).get("t", [""])[0]
+        return bool(token) and secrets.compare_digest(str(token), self.state.token)
+
+    def do_POST(self):
+        url = urlparse(self.path)
+        path = url.path
+        self.state.last_ping = time.monotonic()
+        try:                                    # drain the body or the keep-alive breaks
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+        except Exception:
+            pass
+        if path in ("/quit", "/close"):
+            if not self._authorised(url):
+                return self._send(403, b"bad token", "text/plain")
+            self._send(200, b"bye", "text/plain")
+            self.state.stopped.set()
+            threading.Thread(target=self.state.httpd.shutdown, daemon=True).start()
+            return
+        if path.startswith("/open/"):
+            if not self._authorised(url):
+                return self._send(403, b"bad token", "text/plain")
+            try:
+                idx = int(unquote(path[6:]))
+                if not 0 <= idx < len(self.state.files):
+                    raise ValueError
+            except ValueError:
+                return self._send(400, b"bad index", "text/plain")
+            target = self.state.files[idx]
+            if not os.path.exists(target):
+                return self._send(404, b"file is gone", "text/plain")
+            cmd = open_external(target, self.state.opts.opener)
+            print(f"folio: opened {os.path.basename(target)} via {cmd}")
+            body = json.dumps({"file": os.path.basename(target), "cmd": cmd}).encode()
+            return self._send(200, body, "application/json")
+        self._send(404, b"not found", "text/plain")
+
+
+def watchdog(state: State, idle: int):
+    while True:
+        time.sleep(2.0)
+        if idle > 0 and time.monotonic() - state.last_ping > idle:
+            try:
+                state.store.close()   # checkpoint the WAL; os._exit would skip it
+            except Exception:
+                pass
+            os._exit(0)
+
+
+# --------------------------------------------------------------------------- #
+# the page (embedded -- one file, no assets, no network)
+# --------------------------------------------------------------------------- #
+
+PAGE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>folio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23101216'/%3E%3Crect x='4' y='9' width='12' height='14' rx='2' fill='%235aa9ff'/%3E%3Crect x='18' y='9' width='5' height='14' rx='2' fill='%234180f0'/%3E%3Crect x='25' y='9' width='4' height='14' rx='2' fill='%233360c0'/%3E%3C/svg%3E">
+<style>
+  :root { --bg:#0b0b0c; --fg:#f2f2f3; --dim:#8b8b92; --accent:#5aa9ff; --gap:8px; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); overflow:hidden; }
+  body { font:12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--fg); }
+  #stage { position:fixed; inset:0; display:flex; align-items:center;
+           justify-content:center; }
+  .cell { position:relative; display:block; background:#16161a; cursor:pointer; }
+  .cell img { display:block; width:100%; height:100%; object-fit:contain; }
+  .cell.pixel img { image-rendering:pixelated; }
+  .cell.anchor { outline:2px solid var(--accent); outline-offset:-2px; }
+  #hud { position:fixed; left:14px; bottom:12px; color:var(--dim);
+         text-shadow:0 1px 3px #000; opacity:0; transition:opacity .35s; pointer-events:none;
+         white-space:nowrap; font-variant-numeric:tabular-nums; }
+  #hud.on { opacity:1; }
+  #hud b { color:var(--fg); font-weight:600; }
+  #bar { position:fixed; left:0; bottom:0; height:2px; background:var(--accent);
+         opacity:.55; transition:width .18s ease; }
+  #hint { position:fixed; left:0; right:0; bottom:34px; text-align:center; color:var(--dim);
+          opacity:0; transition:opacity .4s; pointer-events:none; text-shadow:0 1px 3px #000; }
+  #hint.on { opacity:1; }
+  #meta { position:fixed; left:14px; bottom:40px; max-width:min(84ch, 66vw);
+          background:rgba(23,25,30,0.94); border:1px solid rgba(255,255,255,0.10);
+          border-radius:10px; padding:10px 13px; font-size:12px; line-height:1.55;
+          box-shadow:0 8px 28px rgba(0,0,0,0.5); pointer-events:none;
+          opacity:0; transform:translateY(5px); transition:opacity .16s, transform .16s; }
+  #meta.on { opacity:1; transform:none; }
+  #meta .row { display:grid; grid-template-columns:10ch 1fr; gap:1px 12px; }
+  #meta .k { color:var(--dim); }
+  #meta .v { color:var(--fg); overflow-wrap:anywhere; }
+  #meta .sep { height:1px; background:rgba(255,255,255,0.09); margin:7px 0; }
+  #empty { position:fixed; inset:0; display:none; align-items:center; justify-content:center;
+           color:var(--dim); font-size:14px; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="empty">no images here</div>
+<div id="hud"></div>
+<div id="hint"></div>
+<div id="meta"></div>
+<div id="bar"></div>
+<script>
+"use strict";
+
+/* ---------------------------------------------------------------- layout --
+   A page is 1..2 justified rows. Every row is scaled to fill the screen width
+   and the rows share the screen height, scaled down uniformly if they would
+   overflow; nothing is ever cropped. For the page starting at file i we try
+   n = 1..maxPerPage and keep the LARGEST n that still covers >= minFill of the
+   screen area. That single rule reproduces the wanted behaviour on any aspect
+   mix without a special case: 2 squares, 3 tall portraits, 6 filmstrips,
+   2 panoramas, 1 16:9 photo.
+   -------------------------------------------------------------------------- */
+
+function layoutPage(items, W, H, gap, splits) {
+  // splits: array of row sizes, e.g. [n] for one row or [a, b] for two
+  const rows = [];
+  let at = 0;
+  for (const size of splits) {
+    const row = items.slice(at, at + size);
+    at += size;
+    const avail = Math.max(1, W - gap * (size - 1));
+    let sumW = 0, maxH = 0;
+    for (const it of row) { sumW += it.w; maxH = Math.max(maxH, it.h); }
+    const s = avail / sumW;
+    rows.push({ items: row, s, h: maxH * s, w: sumW * s + gap * (size - 1) });
+  }
+  const sumH = rows.reduce((a, r) => a + r.h, 0);
+  const budgetH = Math.max(1, H - gap * (rows.length - 1));
+  const gamma = Math.min(1, budgetH / sumH);       // uniform shrink to fit height
+  let area = 0, blockW = 0;
+  const cellRows = rows.map((r) => {
+    const cells = r.items.map((it) => {
+      const w = it.w * r.s * gamma, h = it.h * r.s * gamma;
+      area += w * h;
+      return { idx: it.idx, w, h };
+    });
+    blockW = Math.max(blockW, r.w * gamma);
+    return { cells, w: r.w * gamma, h: r.h * gamma };
+  });
+  const blockH = sumH * gamma + gap * (rows.length - 1);
+  return { cellRows, blockW, blockH, fill: area / (W * H), splits: splits.slice() };
+}
+
+function candidateSplits(n) {
+  const out = [[n]];
+  for (let a = 1; a < n; a++) out.push([a, n - a]);
+  return out;
+}
+
+function planPages(items, W, H, gap, maxPer, minFill) {
+  const pages = [];
+  let i = 0;
+  while (i < items.length) {
+    // A single row is the preferred shape (that is what "2 or 3 per screen"
+    // means). Two rows only earn their place when no single row can fill the
+    // screen -- i.e. for panoramas, which stack instead of shrinking to strips.
+    let oneRow = null, twoRow = null, fallback = null;
+    const limit = Math.min(maxPer, items.length - i);
+    for (let n = 1; n <= limit; n++) {
+      for (const splits of candidateSplits(n)) {
+        const lay = layoutPage(items.slice(i, i + n), W, H, gap, splits);
+        const cand = { start: i, n, lay };
+        if (!fallback || lay.fill > fallback.lay.fill) fallback = cand;
+        if (lay.fill < minFill) continue;
+        const slot = splits.length === 1 ? "oneRow" : "twoRow";
+        const cur = slot === "oneRow" ? oneRow : twoRow;
+        if (!cur || n > cur.n || (n === cur.n && lay.fill > cur.lay.fill)) {
+          if (slot === "oneRow") oneRow = cand; else twoRow = cand;
+        }
+      }
+    }
+    const pick = oneRow || twoRow || fallback;
+    pages.push(pick);
+    i += pick.n;
+  }
+  return pages;
+}
+
+/* ---------------------------------------------------------------- viewer -- */
+
+const state = {
+  names: [], total: 0,          // file names; total = how many there are
+  dims: [],                     // dims[i] = {w,h} once known, else null
+  lo: 0, hi: 0,                 // contiguous window of known dimensions [lo, hi)
+  pages: [], page: 0,
+  maxPer: 6, minFill: 0.85, gap: 8, pixel: false, title: "",
+  W: 0, H: 0, startIdx: 0,
+  token: "",                    // required for the mutating routes
+  metaCache: new Map(),
+  verified: new Set(),
+};
+const CHUNK = 64;             // dimensions fetched per request
+const SWEEP_MAX = 4096;       // keep sizing the folder this far ahead of the page
+const inflight = new Set();
+let pending = 0;              // a page turn waiting for dimensions
+const stage = document.getElementById("stage");
+const hud = document.getElementById("hud");
+const hint = document.getElementById("hint");
+const metaBox = document.getElementById("meta");
+const bar = document.getElementById("bar");
+
+/* ------------------------------------------------------------- metadata -- */
+
+let metaPinned = null;      // file index pinned with the m key
+let hoverTimer = 0;
+
+function humanBytes(n) {
+  const units = ["B", "kB", "MB", "GB", "TB"];
+  let i = 0, x = n;
+  while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; }
+  return `${x >= 10 || i === 0 ? Math.round(x) : x.toFixed(1)} ${units[i]}`;
+}
+
+function fetchMeta(idx) {
+  if (!state.metaCache.has(idx)) {
+    const p = fetch(`/api/meta?i=${idx}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    state.metaCache.set(idx, p);
+  }
+  return state.metaCache.get(idx);
+}
+
+async function showMeta(idx) {
+  const m = await fetchMeta(idx);
+  if (!m) return;
+  const rows = [];
+  rows.push(["File", m.name]);
+  if (m.w) rows.push(["Pixels", `${m.w} × ${m.h}`]);
+  else rows.push(["Pixels", "could not be read"]);
+  if (m.bytes) rows.push(["Bytes", humanBytes(m.bytes)]);
+  if (m.format) rows.push(["Format", m.format + (m.mode ? " · " + m.mode : "")]);
+  if (m.mtime) rows.push(["Modified", m.mtime]);
+  const exif = m.exif || {};
+  const keys = Object.keys(exif);
+  if (keys.length) rows.push([null, null]);
+  for (const k of keys) rows.push([k, exif[k]]);
+  rows.push([null, null]);
+  rows.push(["Path", m.path]);
+  metaBox.innerHTML = rows
+    .map(([k, v]) => (k === null
+      ? '<div class="sep"></div>'
+      : `<div class="row"><span class="k">${escapeHtml(k)}</span>` +
+        `<span class="v">${escapeHtml(String(v))}</span></div>`))
+    .join("");
+  metaBox.classList.add("on");
+}
+
+function hideMeta(force) {
+  if (metaPinned !== null && !force) return;
+  metaBox.classList.remove("on");
+}
+
+function toggleMeta() {
+  if (metaPinned !== null) {
+    metaPinned = null;
+    metaBox.classList.remove("on");
+    return;
+  }
+  const pg = state.pages[state.page];
+  if (!pg) return;
+  metaPinned = pg.start;
+  showMeta(metaPinned);
+}
+
+function showHint(text, ms) {
+  hint.textContent = text;
+  hint.classList.add("on");
+  clearTimeout(showHint.t);
+  showHint.t = setTimeout(() => hint.classList.remove("on"), ms);
+}
+
+let hudTimer = 0;
+function flash() {
+  hud.classList.add("on");
+  clearTimeout(hudTimer);
+  hudTimer = setTimeout(() => hud.classList.remove("on"), 1800);
+}
+
+function measure() {
+  state.W = window.innerWidth;
+  state.H = window.innerHeight;
+}
+
+function knownItems() {
+  const out = [];
+  for (let i = state.lo; i < state.hi; i++) {
+    const d = state.dims[i];
+    if (!d) break;
+    out.push({ idx: i, name: state.names[i], w: d.w, h: d.h });
+  }
+  return out;
+}
+
+/* Dimensions arrive in chunks, so paging only ever knows part of the folder.
+   The window [lo, hi) grows in both directions; the background keeps fetching
+   ahead of the reader so a page turn is already paid for. */
+async function ensureRange(from, count) {
+  from = Math.max(0, Math.min(from, state.total));
+  const n = Math.min(count, state.total - from);
+  if (n <= 0) return;
+  const key = from + ":" + n;
+  if (inflight.has(key)) return;
+  inflight.add(key);
+  try {
+    const r = await fetch(`/api/dims?s=${from}&n=${n}`);
+    const j = await r.json();
+    for (let k = 0; k < j.dims.length; k++) {
+      const idx = j.start + k;
+      const d = j.dims[k];
+      if (d) {
+        const w = d[0], h = d[1];
+        // 0x0 means "could not be read": keep a 3:2 placeholder so the layout still
+        // works, but mark it a guess so the metadata panel never invents pixels.
+        state.dims[idx] = w > 0 ? { w, h } : { w: 3, h: 2, guess: true };
+      }
+    }
+    grow();
+  } catch (e) {
+    // leave them unknown; the next navigation retries
+  } finally {
+    inflight.delete(key);
+  }
+}
+
+function grow() {
+  let changed = false;
+  while (state.hi < state.total && state.dims[state.hi]) { state.hi++; changed = true; }
+  while (state.lo > 0 && state.dims[state.lo - 1]) { state.lo--; changed = true; }
+  if (!changed) return;
+  const anchor = state.pages[state.page] ? state.pages[state.page].start : state.startIdx;
+  reflow(anchor);
+  if (pending) {
+    const step = pending;
+    pending = 0;
+    const t = state.page + step;
+    if (t >= 0 && t < state.pages.length) { state.page = t; render(); }
+  }
+  prefetch();
+}
+
+function prefetch() {
+  if (state.hi >= state.total) return;
+  const pg = state.pages[state.page];
+  // Keep sizing ahead of the reader: near the page it is about never showing a
+  // "preparing" hint, further out it is the background sweep that eventually
+  // gives the real page count. Capped so a huge folder cannot run away.
+  const ahead = pg ? state.hi - (pg.start + pg.n) : 0;
+  if (ahead < SWEEP_MAX) ensureRange(state.hi, CHUNK);
+}
+
+function reflow(anchorIdx) {
+  measure();
+  const from = state.lo;
+  // The anchor must come from the OLD plan. Replacing state.pages first and then
+  // reading page.start of the old ordinal is what made `[`, `]`, the 1-9 keys and
+  // every window resize jump the reader forward.
+  const anchor = anchorIdx ?? (state.pages[state.page]
+    ? state.pages[state.page].start : state.startIdx);
+  const pages = planPages(knownItems(), state.W, state.H, state.gap,
+                          state.maxPer, state.minFill);
+  for (const pg of pages) pg.start += from;       // absolute file index
+  state.pages = pages;
+  if (!pages.length) return render();
+  let p = pages.findIndex((pg) => anchor < pg.start + pg.n);
+  if (p < 0) p = anchor < pages[0].start ? 0 : pages.length - 1;
+  state.page = p;
+  render();
+}
+
+function render() {
+  stage.innerHTML = "";
+  clearTimeout(hoverTimer);      // a timer armed on the old page must not fire here
+  const pg = state.pages[state.page];
+  document.getElementById("empty").style.display = state.total ? "none" : "flex";
+  if (!pg) { bar.style.width = "0%"; return; }
+
+  const block = document.createElement("div");
+  const shownIdxs = [];
+  block.style.cssText =
+    `display:flex; flex-direction:column; gap:${state.gap}px; align-items:center; justify-content:center;`;
+  for (const row of pg.lay.cellRows) {
+    const line = document.createElement("div");
+    line.style.cssText = `display:flex; gap:${state.gap}px; align-items:center;`;
+    for (const c of row.cells) {
+      const el = document.createElement("div");
+      el.className = "cell" + (state.pixel ? " pixel" : "") +
+                     (state.startIdx && c.idx === state.startIdx ? " anchor" : "");
+      el.style.width = Math.max(1, Math.round(c.w)) + "px";
+      el.style.height = Math.max(1, Math.round(c.h)) + "px";
+      el.dataset.idx = String(c.idx);
+      el.title = state.names[c.idx] + "  (click to open in your image viewer)";
+      el.addEventListener("mouseenter", () => {
+        if (metaPinned !== null) return;
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => showMeta(c.idx), 650);
+      });
+      el.addEventListener("mouseleave", () => {
+        clearTimeout(hoverTimer);
+        hideMeta();
+      });
+      shownIdxs.push(c.idx);
+      const img = document.createElement("img");
+      img.decoding = "async";
+      img.src = "/img/" + c.idx;
+      el.appendChild(img);
+      line.appendChild(el);
+    }
+    block.appendChild(line);
+  }
+  stage.appendChild(block);
+
+  const shown = pg.n, total = state.total;
+  const first = state.names[pg.start];
+  const pageLabel = state.hi >= state.total
+    ? `<b>${state.page + 1}</b>/${state.pages.length}`
+    : `<b>${state.page + 1}</b>/…`;
+  hud.innerHTML =
+    `<b>${shown}</b> ${shown === 1 ? "image" : "images"} &nbsp;·&nbsp; ` +
+    `<b>${pg.start + 1}–${pg.start + shown}</b> / ${total} &nbsp;·&nbsp; ` +
+    `${Math.round(pg.lay.fill * 100)}% of screen (fit &ge;${Math.round(state.minFill * 100)}%) &nbsp;·&nbsp; ` +
+    `${pageLabel} &nbsp;·&nbsp; ${escapeHtml(first)}`;
+  bar.style.width = (((pg.start + shown) / total) * 100).toFixed(2) + "%";
+
+  // warm the next page so paging never feels like loading
+  const next = state.pages[state.page + 1];
+  if (next) for (const row of next.lay.cellRows) {
+    for (const c of row.cells) { const p = new Image(); p.src = "/img/" + c.idx; }
+  }
+  if (state.page !== lastRenderedPage ||
+      (metaPinned !== null && !shownIdxs.includes(metaPinned))) {
+    lastRenderedPage = state.page;
+    metaPinned = null;
+    hideMeta(true);        // a reflow can leave the pinned file off the page
+  }
+  verifyVisible(shownIdxs);
+  flash();
+}
+
+let lastRenderedPage = -1;
+
+/* Images get re-exported over themselves. One stat per displayed file is enough
+   to notice, and a correction re-lays the page instead of leaving it mis-packed. */
+function verifyVisible(idxs) {
+  const todo = idxs.filter((i) => !state.verified.has(i));
+  if (!todo.length) return;
+  // The server stats a bounded batch per call; ask in chunks rather than letting it
+  // truncate a long list (the tail then never got checked but was marked anyway).
+  for (let s = 0; s < todo.length; s += 24) {
+    const chunk = todo.slice(s, s + 24);
+    fetch(`/api/verify?i=${chunk.join(",")}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!j) return;                 // failed check stays retryable
+        chunk.forEach((i) => state.verified.add(i));
+        if (!j.fixed) return;
+        let repaired = 0;
+        for (const key of Object.keys(j.fixed)) {
+          const idx = parseInt(key, 10);
+          const wh = j.fixed[key];
+          const cur = state.dims[idx];
+          if (!cur || (cur.w === wh[0] && cur.h === wh[1])) continue;
+          state.dims[idx] = { w: wh[0], h: wh[1] };
+          state.metaCache.delete(idx);   // the size/bytes in the panel are stale too
+          repaired++;
+        }
+        if (repaired) {
+          const anchor = state.pages[state.page] ? state.pages[state.page].start : state.startIdx;
+          reflow(anchor);
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+}
+
+function go(delta) {
+  const target = state.page + delta;
+  if (target >= 0 && target < state.pages.length) {
+    state.page = target;
+    render();
+    return;
+  }
+  // the edge of what is known: fetch that direction and take the step when it lands
+  if (delta < 0 && state.lo > 0) {
+    pending = -1;
+    showHint("preparing the previous images…", 1400);
+    ensureRange(Math.max(0, state.lo - CHUNK), CHUNK);
+    return;
+  }
+  if (delta > 0 && state.hi < state.total) {
+    pending = 1;
+    showHint("preparing the next images…", 1400);
+    ensureRange(state.hi, CHUNK);
+  }
+}
+
+function first() {
+  state.page = 0;
+  render();
+  if (state.lo > 0) showHint("still preparing the earlier images…", 1500);
+}
+
+function last() {
+  if (state.hi < state.total) showHint("still preparing the rest of the folder…", 1500);
+  state.page = state.pages.length - 1;
+  render();
+}
+
+async function quit() {
+  try {
+    await fetch("/quit", { method: "POST", headers: { "X-Folio-Token": state.token } });
+  } catch (e) {}
+  window.close();
+  setTimeout(() => { document.body.innerHTML =
+    '<div style="color:#8b8b92;font:13px system-ui;padding:24px">folio closed. You can shut this tab.</div>'; }, 120);
+}
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => {});
+}
+
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;   // Ctrl+Q belongs to the browser
+  const k = e.key;
+  if (k === "ArrowRight" || k === "ArrowDown" || k === " " || k === "PageDown" || k === "n") {
+    e.preventDefault(); go(1);
+  } else if (k === "ArrowLeft" || k === "ArrowUp" || k === "PageUp" || k === "p") {
+    e.preventDefault(); go(-1);
+  } else if (k === "Home") { e.preventDefault(); first(); }
+  else if (k === "End") { e.preventDefault(); last(); }
+  else if (k === "f") { e.preventDefault(); toggleFullscreen(); }
+  else if (k === "i") { e.preventDefault(); flash(); }
+  else if (k === "z") { state.pixel = !state.pixel; render(); }
+  else if (k === "q") { e.preventDefault(); if (state.token) quit(); }
+  else if (k === "o") {
+    if (!state.token) return;
+    const pg = state.pages[state.page];
+    if (pg && pg.lay.cellRows.length) openExternal(pg.lay.cellRows[0].cells[0].idx);
+  }
+  else if (k === "m") { e.preventDefault(); toggleMeta(); }
+  else if (k === "[") {
+    e.preventDefault();
+    state.minFill = Math.max(0.5, Math.round((state.minFill - 0.05) * 100) / 100); reflow();
+  } else if (k === "]") {
+    e.preventDefault();
+    state.minFill = Math.min(0.98, Math.round((state.minFill + 0.05) * 100) / 100); reflow();
+  }
+  else if (/^[1-9]$/.test(k)) {
+    e.preventDefault();
+    state.maxPer = parseInt(k, 10); reflow();
+  }
+});
+
+let wheelLock = 0;
+window.addEventListener("wheel", (e) => {
+  const now = performance.now();
+  if (now - wheelLock < 220) return;
+  if (Math.abs(e.deltaY) < 12) return;
+  wheelLock = now;
+  go(e.deltaY > 0 ? 1 : -1);
+}, { passive: true });
+
+async function openExternal(idx) {
+  if (!state.token) return;              // the manifest has not landed yet
+  try {
+    const r = await fetch("/open/" + idx, {
+      method: "POST",
+      headers: { "X-Folio-Token": state.token },
+    });
+    if (!r.ok) throw new Error(await r.text());
+    const j = await r.json();
+    showHint(`opened ${j.file} in your viewer`, 2000);
+  } catch (e) {
+    showHint("could not open that file: " + e.message, 3000);
+  }
+}
+
+window.addEventListener("click", (e) => {
+  const cell = e.target.closest ? e.target.closest(".cell") : null;
+  if (cell && cell.dataset.idx !== undefined) {
+    openExternal(parseInt(cell.dataset.idx, 10));
+    return;
+  }
+  // clicking the empty background still pages
+  if (e.clientX < window.innerWidth * 0.33) go(-1); else go(1);
+});
+
+let resizeTimer = 0;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => reflow(), 90);
+});
+
+/* heartbeat keeps the local server alive only as long as this window is */
+setInterval(() => { fetch("/ping").catch(() => {}); }, 4000);
+if (!location.search.includes("noclose")) {
+  window.addEventListener("pagehide", () => {
+    try { navigator.sendBeacon("/close?t=" + encodeURIComponent(state.token)); } catch (e) {}
+  });
+}
+
+fetch("/api/list").then((r) => r.json()).then(async (m) => {
+  state.names = m.files;
+  state.total = m.total || m.files.length;
+  state.dims = new Array(state.total).fill(null);
+  state.maxPer = m.maxPerPage || 6;
+  state.minFill = m.minFill ?? 0.85;
+  state.startIdx = m.startIndex || 0;
+  state.token = m.token || "";
+  state.title = m.title;
+  document.title = "folio — " + m.title;
+  state.lo = state.startIdx;
+  state.hi = state.startIdx;
+  showHint("←  →  page   ·   click an image to open it   ·   m metadata   ·   " +
+           "1-9 per screen   ·   f fullscreen   ·   q quit", 6500);
+  // only the first screenful is needed to paint; everything else streams in behind
+  await ensureRange(state.startIdx, Math.max(24, state.maxPer * 4));
+  if (state.hi === state.lo) {           // nothing readable at the start: try the top
+    state.lo = 0;
+    state.hi = 0;
+    await ensureRange(0, CHUNK);
+  }
+});
+</script>
+</body>
+</html>
+"""
+
+
+# --------------------------------------------------------------------------- #
+# main
+# --------------------------------------------------------------------------- #
+
+def pick_browser(explicit: str) -> str:
+    if explicit:
+        return explicit
+    dirs = [d for d in os.environ.get("PATH", "").split(":") if d]
+    for cand in ("google-chrome", "google-chrome-stable", "chromium",
+                 "chromium-browser", "brave-browser", "microsoft-edge"):
+        if any(os.access(os.path.join(d, cand), os.X_OK) for d in dirs):
+            return cand
+    return ""
+
+
+def spawn_viewer(cmd: str, url: str, profile: str) -> None:
+    if "firefox" in cmd:
+        args = [cmd, "--new-window", url]
+    else:
+        # Isolated throwaway profile: no first-run wizard, no clashing with the
+        # everyday browser, and the window keeps its own size/state.
+        args = [cmd, f"--app={url}", f"--user-data-dir={profile}",
+                "--no-first-run", "--no-default-browser-check",
+                "--disable-session-crashed-bubble", "--hide-crash-restore-bubble",
+                "--window-size=1600,950"]
+    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def wait_for_client(state: "State", t0: float, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if state.last_ping > t0:
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def open_viewer(state: "State", opts, url: str) -> None:
+    cmd = pick_browser(opts.browser)
+    if not cmd:
+        import webbrowser
+        webbrowser.open(url)
+        return
+
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    profile = os.path.join(cache, "folio", "chrome")
+    os.makedirs(profile, exist_ok=True)
+
+    t0 = time.monotonic()
+    spawn_viewer(cmd, url, profile)
+    print(f"folio: opened with {cmd}")
+
+    # A browser that dies on launch is nearly always a stale single-instance lock
+    # left behind by a killed viewer window: no page ever checks in. Clear the
+    # lock files and try once more before telling the operator to open the URL.
+    if wait_for_client(state, t0, 12.0):
+        return
+    print("folio: no viewer window checked in; clearing browser state and retrying",
+          file=sys.stderr)
+    for name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        try:
+            os.remove(os.path.join(profile, name))
+        except OSError:
+            pass
+    t0 = time.monotonic()
+    spawn_viewer(cmd, url, profile)
+    if not wait_for_client(state, t0, 12.0):
+        print(f"folio: still no viewer window - open {url} manually", file=sys.stderr)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="folio",
+        description="Aspect-aware, keyboard-paginated image viewer (packs 2 blocky "
+                    "or 3 tall images per screen, then pages with the arrow keys).")
+    ap.add_argument("paths", nargs="*", default=["."],
+                    help="folder, or an image file (its whole folder opens at that image)")
+    ap.add_argument("-n", "--per-page", type=int, default=6, choices=range(1, 10),
+                    metavar="{1..9}",
+                    help="max images on one screen (default 6)")
+    ap.add_argument("-f", "--min-fill", type=float, default=0.85,
+                    help="minimum screen area a page must cover (default 0.85; "
+                         "lower packs more, smaller images per screen)")
+    ap.add_argument("-r", "--recursive", action="store_true", help="walk subfolders")
+    ap.add_argument("-s", "--sort", choices=["name", "mtime", "size"], default="name")
+    ap.add_argument("--shrink", type=int, default=2600,
+                    help="downscale files longer than this edge before sending (0 = never)")
+    ap.add_argument("-p", "--port", type=int, default=0, help="fixed port (default: random)")
+    ap.add_argument("--browser", default="", help="browser command (default: autodetect)")
+    ap.add_argument("--no-open", action="store_true", help="serve only, print the URL")
+    ap.add_argument("--idle", type=int, default=45,
+                    help="exit after N idle seconds with no viewer window (0 = never)")
+    ap.add_argument("--list", action="store_true", help="print the resolved file list and exit")
+    ap.add_argument("--files-only", action="store_true",
+                    help="show exactly the files given and nothing else (default: an image "
+                         "argument means its whole folder, opened at that image)")
+    ap.add_argument("--opener", default="",
+                    help="command used when you click an image (default: xdg-open, which "
+                         "opens your default image app; e.g. --opener gwenview)")
+    opts = ap.parse_args(argv)
+
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        print("folio: Pillow is missing - image sizes cannot be read, so every page will "
+              "be laid out as 3:2. Install python3-pil (or Pillow) for correct packing.",
+              file=sys.stderr)
+
+    # A single image argument means "this folder, starting here" -- otherwise
+    # double-clicking or Open With on one picture gives you a one-image viewer
+    # with nothing to page to.
+    given = [to_path(p) for p in (opts.paths or ["."])]
+    dir_args = [p for p in given if os.path.isdir(p)]
+    file_args = [p for p in given if not os.path.isdir(p)]
+    start_path: str | None = None
+    if file_args and not dir_args and not opts.files_only:
+        folders: list[str] = []
+        for f in file_args:
+            d = os.path.dirname(f)
+            if d and d not in folders:
+                folders.append(d)
+        opts.paths = folders or ["."]
+        start_path = file_args[0]
+
+    files, skipped = collect(opts.paths or ["."], opts.recursive, opts.sort)
+    if not files and not opts.recursive:
+        # a folder whose pictures all live in subfolders used to just refuse to
+        # start; walk it instead of giving up
+        walked, skipped = collect(opts.paths or ["."], True, opts.sort)
+        if walked:
+            files, opts.recursive = walked, True
+            print("folio: no images at the top level, walking subfolders", file=sys.stderr)
+    if not files:
+        plural = f" ({skipped} video{'s' if skipped != 1 else ''} skipped)" if skipped else ""
+        print(f"folio: no images found{plural}", file=sys.stderr)
+        return 1
+    start_index = files.index(start_path) if start_path in files else 0
+    if opts.list:
+        print("\n".join(("*" if i == start_index and start_path else " ")
+                        + f for i, f in enumerate(files)))
+        return 0
+
+    state = State(files, opts)
+    state.start_index = start_index
+    roots = [p for p in (opts.paths or []) if os.path.isdir(to_path(p))]
+    if len(roots) == 1:
+        state.title = os.path.basename(os.path.normpath(to_path(roots[0]))) or state.title
+    port = opts.port or 0
+    if not 0 <= port <= 65535:
+        print(f"folio: --port must be 0-65535, not {port}", file=sys.stderr)
+        return 2
+    # Port 0: the kernel picks a free port and binds it in the same syscall, so there
+    # is no bind/close/rebind window for something else to steal it.
+    try:
+        httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as exc:
+        print(f"folio: cannot listen on 127.0.0.1:{port} - {exc.strerror or exc}",
+              file=sys.stderr)
+        return 2
+    port = httpd.server_address[1]
+    httpd.daemon_threads = True
+    httpd.state = state  # type: ignore[attr-defined]
+    state.httpd = httpd
+    url = f"http://127.0.0.1:{port}/"
+
+    threading.Thread(target=watchdog, args=(state, opts.idle), daemon=True).start()
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    print(f"folio: {len(files)} image{'s' if len(files) != 1 else ''}"
+          + (f", {skipped} video{'s' if skipped != 1 else ''} skipped" if skipped else "")
+          + f"  ->  {url}")
+    sys.stdout.flush()      # a wrapper script may be waiting for that URL
+    if not opts.no_open:
+        open_viewer(state, opts, url)
+
+    try:
+        state.stopped.wait()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        state.store.close()
+    print("folio: closed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Folio
+Name[fi]=Folio
+GenericName=Image Folio Viewer
+GenericName[fi]=Kuvakansion katselin
+Comment=Page through a folder of pictures 2-3 per screen, picked by their shape
+Comment[fi]=Selaa kuvakansiota 2-3 kuvaa ruudussa kuvasuhteen mukaan, nuolilla sivuten
+Exec=folio %F
+Icon=folio
+Terminal=false
+StartupNotify=true
+Categories=Graphics;Viewer;
+MimeType=inode/directory;image/jpeg;image/png;image/webp;image/avif;image/gif;image/bmp;image/tiff;
+Keywords=image;photo;viewer;gallery;grid;folio;kuva;kuvat;
