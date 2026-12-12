@@ -1,0 +1,96 @@
+/**
+ * The overview grid pages through a folder in blocks of 40. probe_meta only ever sees one
+ * block (15 images), so this walks the block boundary on a 300-image folder.
+ *
+ * usage: node probe_gridblocks.js <ws-port> <viewer-url>
+ */
+const WS_PORT = process.argv[2] || "9333";
+const VIEWER = process.argv[3];
+
+let fails = 0;
+const check = (label, ok, detail = "") => {
+  console.log(`${ok ? "PASS" : "FAIL"}  ${label}${ok ? "" : "   [" + detail + "]"}`);
+  if (!ok) fails++;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const targets = await (await fetch(`http://127.0.0.1:${WS_PORT}/json/list`)).json();
+const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
+await new Promise((res) => { ws.onopen = res; });
+let seq = 0;
+const pending = new Map();
+ws.onmessage = (ev) => {
+  const m = JSON.parse(ev.data);
+  if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+};
+const send = (method, params = {}) => new Promise((res) => {
+  const id = ++seq; pending.set(id, res);
+  ws.send(JSON.stringify({ id, method, params }));
+});
+const ev = async (expression) => {
+  const r = await send("Runtime.evaluate",
+    { expression, returnByValue: true, awaitPromise: true, userGesture: true });
+  return r.result?.result?.value;
+};
+const key = async (k, code, vk) => {
+  for (const type of ["rawKeyDown", "keyUp"]) {
+    await send("Input.dispatchKeyEvent",
+      { type, key: k, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+  }
+};
+const snap = () => ev("JSON.stringify({start: state.gridStart, sel: state.gridSel, cells: document.querySelectorAll('#grid .gcell').length, on: document.getElementById('grid').classList.contains('on')})");
+
+await send("Page.enable");
+await send("Emulation.setDeviceMetricsOverride",
+  { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
+await send("Page.navigate", { url: VIEWER });
+await sleep(2500);
+
+const total = await ev("state.total");
+check("the folder spans several grid blocks", total > 80, total);
+
+await key("g", "KeyG", 71);
+await sleep(700);
+const first = JSON.parse(await snap());
+check("the first block starts at 0 and holds 40", first.start === 0 && first.cells === 40,
+      JSON.stringify(first));
+
+for (let i = 0; i < 39; i++) await key("ArrowRight", "ArrowRight", 39);
+await sleep(300);
+const last = JSON.parse(await snap());
+check("walking right stays inside the block", last.start === 0 && last.sel === 39,
+      JSON.stringify(last));
+
+await key("ArrowRight", "ArrowRight", 39);       // crosses the boundary
+await sleep(500);
+const crossed = JSON.parse(await snap());
+check("one step past it moves to the next block", crossed.start === 40 && crossed.sel === 40,
+      JSON.stringify(crossed));
+check("the drawn cells follow the block", crossed.cells === 40, JSON.stringify(crossed));
+
+await key("ArrowLeft", "ArrowLeft", 37);         // back over the boundary
+await sleep(500);
+const back = JSON.parse(await snap());
+check("coming back re-opens the previous block", back.start === 0 && back.sel === 39,
+      JSON.stringify(back));
+
+await key("ArrowDown", "ArrowDown", 40);         // a row down, still inside
+await sleep(300);
+const down = JSON.parse(await snap());
+check("down moves a row, not a page", down.sel === 39 + 8, JSON.stringify(down));
+
+const beforeClick = JSON.parse(await snap());
+const clickedIndex = beforeClick.start;      // the click lands on the block's first cell
+await send("Input.dispatchMouseEvent", { type: "mousePressed", x: 20, y: 20, button: "left", clickCount: 1 });
+await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 20, y: 20, button: "left", clickCount: 1 });
+await sleep(1500);
+const clicked = JSON.parse(await snap());
+check("clicking a cell jumps and closes the grid", clicked.on === false, JSON.stringify(clicked));
+check("and lands on that cell",
+      (await ev("state.pages[state.page] && state.pages[state.page].start")) === clickedIndex,
+      `${await ev("state.pages[state.page] && state.pages[state.page].start")} vs ${clickedIndex}`);
+
+console.log("");
+console.log(fails ? `${fails} FAILED` : "GRID BLOCK PROBE PASSED");
+ws.close();
+process.exit(fails ? 1 : 0);
