@@ -11,5 +11,5 @@ Icon=kehys
 Terminal=false
 StartupNotify=true
 Categories=Graphics;Viewer;
-MimeType=inode/directory;image/jpeg;image/png;image/webp;image/avif;image/gif;image/bmp;image/tiff;
+MimeType=image/jpeg;image/png;image/webp;image/avif;image/gif;image/bmp;image/tiff;image/heic;image/jxl;image/x-tga;image/x-portable-pixmap;inode/directory;
 Keywords=image;photo;viewer;gallery;grid;kehys;kuva;kuvat;

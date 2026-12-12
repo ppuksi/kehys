@@ -1,35 +1,37 @@
 # kehys
 
-A folder of pictures, shown as **pages**: each screen holds the largest number of
-complete, uncropped images that still fills it, chosen from their real aspect ratios.
-Arrow keys page through the folder.
+*A frame for a folder of pictures.*
 
-Two square photos per screen, three tall portraits, five filmstrips, two stacked
-panoramas, one 19:9 wallpaper. You do not configure that, and you never tune a row
-height. That is the whole idea.
+**kehys** shows a folder as a series of **pages**. Each screen holds as many complete,
+uncropped images as it can fit, chosen from their real aspect ratios, and the arrow keys move
+from one page to the next.
+
+Two square photos fill a screen. So do three tall portraits, five filmstrips, two stacked
+panoramas, or a single 19:9 wallpaper. You never configure that and you never drag a row height
+around: it is worked out from the pictures themselves. That is the whole idea.
 
 ![Three tall pictures on one page](docs/screenshots/01-three-tall.png)
 
 ```
-kehys ~/Pictures/2026-06            # a folder
-kehys photo.jpg                     # that folder, opened at that photo
-kehys -r ~/Pictures                 # walk subfolders (a flat folder with no images
-                                    #   walks them anyway rather than refusing to start)
-kehys --files-only a.jpg b.png      # exactly these files
+kehys ~/Pictures/2026-06            # open a folder
+kehys photo.jpg                     # open that photo's folder, at that photo
+kehys -r ~/Pictures                 # walk the subfolders too
+kehys --files-only a.jpg b.png      # just these files
 ```
 
-## The rule
+## How a page is chosen
 
-For the image at index *i*, kehys tries n = 1..`--per-page` (default 6) and keeps the
-**largest n whose single row still covers at least `--min-fill` of the screen**
-(default 85 %). A page is one justified row. If no single row clears that bar, it takes
-the largest *two-row* arrangement that does, which is what stacked panoramas and mixed
-folders need. If nothing clears it, it takes the fullest arrangement available and you
-get a slightly emptier page rather than a crash.
+Starting at the image you are looking at, kehys tries one row of 1, 2, 3 … up to `--per-page`
+images (six by default) and keeps the **largest count whose single row still covers at least
+`--min-fill` of the screen** (85 % by default). A page is one justified row of equal height.
 
-Nothing is ever cropped or stretched, and the count is quantised into discrete pages
-rather than a scrolling grid. `--min-fill 0.75` packs more, smaller images per screen;
-`[` and `]` change it live.
+If no single row clears that bar, it looks at the best *two-row* arrangement instead, which is
+what stacked panoramas and mixed folders need. If nothing clears it, you get the fullest page
+available rather than a crash, so an awkward folder ends with a slightly emptier screen.
+
+Nothing is ever cropped or stretched, and the result is a set of discrete pages rather than a
+scrolling grid you have to hunt through. `--min-fill 0.75` packs more, smaller pictures onto a
+screen; `[` and `]` change that live while you browse.
 
 ## Install
 
@@ -37,216 +39,238 @@ rather than a scrolling grid. `--min-fill 0.75` packs more, smaller images per s
 ./install.sh
 ```
 
-That copies the script to `~/.local/bin/kehys`, installs the icon set, the application
-entry (so kehys appears in *Open With* for folders and images) and the Dolphin
-right-click action **View in Kehys**. It is idempotent and only rewrites the executable
-path in the `.desktop` files.
+That puts the script in `~/.local/bin/kehys` and installs the icons, the application entry (so
+kehys shows up in *Open With* for folders and images) and the Dolphin action **View in Kehys**.
+It is idempotent: run it as often as you like, and it only rewrites the executable path inside
+the `.desktop` files.
 
-Requirements: **Python 3.10+**, **Pillow**, and ideally a **Chromium-based browser**.
-Pillow is what makes the whole idea work: without it every image is laid out as 3:2 and
-kehys says so on startup. kehys serves the folder on loopback and drives a Chromium
-`--app` window with its own cached profile (`~/.cache/kehys/chrome`, kept so repeat opens
-are fast), so it never touches your everyday browser; if no Chromium-family binary is
-found it falls back to `webbrowser.open`. On KDE Wayland it also raises the app you click
-through to via KWin scripting; elsewhere that step is skipped.
+You need **Python 3.10+**, **Pillow**, and preferably a **Chromium-family browser**. Pillow does
+the measuring, so without it every picture is assumed to be 3:2 and kehys tells you so at
+startup. kehys serves the folder on loopback and opens a Chromium `--app` window with its own
+profile in `~/.cache/kehys/chrome` (kept so repeat opens stay fast), which means your everyday
+browser is never involved. If no Chromium-family binary is found it falls back to
+`webbrowser.open`. On KDE Wayland it also raises the window of whatever you open through it,
+using KWin scripting; elsewhere that step is simply skipped.
+
+### Making it the default image viewer
+
+```sh
+for t in image/jpeg image/png image/webp image/avif image/gif image/bmp image/tiff; do
+    xdg-mime default kehys.desktop "$t"
+done
+```
+
+One thing to know first: if kehys handles images, then "open this image" would normally go
+through `xdg-open` and launch kehys again. Set an opener so a click inside kehys leaves for your
+real image editor instead:
+
+```sh
+kehys --opener gwenview ~/Pictures     # for one run
+# or keep it, in ~/.config/kehys/settings.json:  "opener": "gwenview"
+```
 
 ## Keys
 
 | | |
 |---|---|
-| `→` `←` `space` `PgUp/PgDn` `n` `p` | page (also mouse wheel, or click the empty background) |
-| `Home` `End` | first / last page |
-| `1`–`9` | max images per screen |
+| `→` `←` `space` `PgUp/PgDn` `n` `p` | next / previous page (the wheel and a click on the background do it too) |
+| `Home` `End` | first / last picture |
+| `1`–`9` | maximum images on one screen |
 | `[` `]` | pack tighter / bigger (the fill rule) |
-| `↑` `↓` | raise / lower the layout fill (85 % default) |
-| `m` | metadata strips on/off (all images on the page) |
+| `↑` `↓` | raise / lower the fill threshold (85 % default) |
+| `m` | metadata strips on or off, for every image on the page |
 | `m` held + `↑` `↓` | metadata text smaller / bigger (70 % default) |
-| `,` `.` | the same, smaller / bigger |
-| hover an image | its own strip, after ~0.6 s |
-| click a metadata strip | copy the prompt (shift-click: the raw text) |
-| click an image | open it in your default image app |
+| `,` `.` | the same, without holding `m` |
+| hover an image | its own strip, after about 0.6 s |
+| click a metadata strip | copy the prompt (shift-click for the raw text) |
+| click an image | open it in your image app |
 | `o` | open this page's first image |
 | `y` / `Y` | copy the path / the filename of this page's first image |
-| `g` | overview grid of thumbnails (arrows move, `Enter` opens, `g`/`Esc` closes) |
-| `s` | sort the folder live: name → mtime → size |
+| `g` | overview grid of thumbnails; arrows move, `Enter` opens, `g` or `Esc` closes |
+| `s` | re-sort the folder while it is open: name → mtime → size |
 | `f` / `Esc` | fullscreen on / off (`Esc` is the browser's own fullscreen exit) |
-| `h` | info line: auto (small windows) / always / never |
-| `z` | pixelated resampling for pixel art |
-| `i` | re-flash the status line |
-| `?` | the key sheet (every binding, on screen) |
+| `h` | info line: auto (small windows only), always, never |
+| `z` | pixelated resampling, for pixel art |
+| `i` | re-flash the info line |
+| `?` | the key sheet, with every binding on one screen |
 | `q` | quit |
 
-`z` only changes how the browser samples the bitmap. If you are looking at large pixel
-art, pass `--shrink 0`: kehys downscales anything past 2600 px before sending it, and no
-CSS can undo that.
+`z` only changes how the browser samples the bitmap it was given. For large pixel art you want
+`--shrink 0` as well, because kehys downscales anything past 2600 px before sending it and no
+amount of CSS can undo that.
 
 ## What it looks like
 
-Captured from a generated demo set (`python3 scripts/mkdemo.py`, 25 abstract plates in six
-ratios), so nothing personal is on display. Dark background, no browser chrome: that is what
-the window is.
+These are captured from a generated demo set (`python3 scripts/mkdemo.py`: 25 abstract plates in
+six ratios), so nothing personal is on display. Dark background, no browser chrome: that is the
+window.
 
 | | |
 |---|---|
-| ![Four pictures, different shapes, one page](docs/screenshots/02-mixed-page.png) | ![Two panoramas stacked](docs/screenshots/03-two-up.png) |
-| **A mixed page.** Four plates of different shapes, packed to fill the screen; nothing cropped, nothing stretched. | **Two panoramas.** When one row cannot fill the screen, two rows can. |
-| ![Thumbnail overview](docs/screenshots/05-overview.png) | ![The key sheet](docs/screenshots/06-key-sheet.png) |
-| **`g` — the overview.** One screenful of thumbnails at a time; arrows move, `Enter` opens. | **`?` — the key sheet.** Every binding, on screen, from one table. |
+| ![Four pictures of different shapes on one page](docs/screenshots/02-mixed-page.png) | ![Two panoramas, stacked](docs/screenshots/03-two-up.png) |
+| **A mixed page.** Four plates of different shapes, packed to fill the screen, nothing cropped. | **Two panoramas.** When one row cannot fill the screen, two rows can. |
+| ![The overview grid](docs/screenshots/05-overview.png) | ![The key sheet](docs/screenshots/06-key-sheet.png) |
+| **`g`, the overview.** One screenful of thumbnails at a time; the arrows move, `Enter` opens. | **`?`, the key sheet.** Every binding, in one place, from one table. |
 
-![Metadata strips with a generation prompt](docs/screenshots/04-metadata.png)
+![Metadata strips showing a generation prompt](docs/screenshots/04-metadata.png)
 
-**`m` — the strips.** Size, bytes, format, and for a generated picture the recipe: model,
-sampler, steps, seed and the prompt. Click a strip to copy the prompt.
+**`m`, the strips.** Size, bytes, format and, for a generated picture, the whole recipe: model,
+sampler, steps, seed and the prompt. Click one to copy the prompt.
 
 ## Metadata
 
-Every image carries its own strip along its bottom edge, three blocks at most: pixel size,
-bytes, format and modified date; then EXIF (camera, lens, exposure, aperture, ISO, focal
-length) or the generation settings; then the prompt. `m` shows every strip on the page at
-once, hovering one image reveals just its own.
+Every image can carry a strip along its bottom edge, holding at most three blocks: pixel size,
+bytes, format and modified date; then either EXIF (camera, lens, exposure, aperture, ISO, focal
+length) or the generation settings; then the prompt. Press `m` to show every strip on the page,
+or let the pointer rest on one image to see just that one.
 
-A long prompt is readable in full, not teased: the strip grows upward until it holds 80 % of
-the picture, so a 2 000-character recipe shows whole. The text starts at 70 % and `m` + `↑` /
-`↓` scales it (50 %–240 %, also scaled by window height, so a 4K screen does not get 12-pixel
-type).
+Long prompts are readable in full rather than teased: a strip grows upward until it covers 80 %
+of the picture, so a 2 000-character recipe shows whole. The text starts at 70 % and `m` + `↑`
+`↓` scales it from 50 % to 240 %, with the window height taken into account so a 4K screen does
+not end up with twelve-pixel type.
 
-**The layout rule is adjustable while you browse.** `↑` / `↓` (or `[` / `]`) move the fill
-threshold, which is the one number that decides how many images fit on a screen: raising it
-means bigger pictures, fewer per page. The info line reports the new page count as you go.
+**The layout rule is adjustable while you browse.** `↑` and `↓` (or `[` and `]`) move the fill
+threshold, which is the single number deciding how many pictures fit on a screen: raise it and
+you get bigger pictures, fewer per page. The info line reports the new page count as you go.
 
 **The info line is for small windows.** Page number, file range, fill percentage and filename
-appear in the top-left corner only when the window is not big (≤ 2100 × 1250 CSS px), and
-never in fullscreen. On a large screen the pictures get the whole frame.
+appear in the top-left corner only when the window is not large (at most 2100 × 1250 CSS px),
+and never in fullscreen. On a big screen the pictures get the whole frame.
 
-**Generated images are read properly.** kehys reads every text blob an image carries and
-works out what it is: ComfyUI's graph (positive/negative through the sampler's links, the
-checkpoint found through LoRA chains, sampler, scheduler, steps, cfg, latent size, seed,
-LoRA count), Automatic1111's `parameters` block, or A1111's Exif UserComment for JPEG/WebP.
-Anything else with text in it, even a hand-written `Description`, still shows its opening
-and can be copied. Click a strip to copy the prompt text with its negative prompt,
-shift-click to copy the raw text verbatim, ready to paste back into ComfyUI or A1111. An
-image with no text at all copies its filename instead.
+**Generated images are read properly.** kehys reads every text blob an image carries and works
+out what it is looking at: a ComfyUI graph (following the sampler's links for positive and
+negative, the model through LoRA chains, plus sampler, scheduler, steps, cfg, latent size, seed
+and LoRA count), an Automatic1111 `parameters` block, or A1111's Exif UserComment in JPEG and
+WebP. Anything else with text in it, even a hand-written `Description`, still shows its opening
+lines and can be copied. A plain click copies the prompt with its negative prompt; a shift-click
+copies the raw text exactly, ready to paste back into ComfyUI or A1111. An image with no text at
+all copies its filename instead.
 
-A file the image library cannot open says so rather than inventing a pixel size.
+If the image library cannot open a file, kehys says so instead of inventing a pixel size.
 
 ## Options
 
 | | |
 |---|---|
-| `-n`, `--per-page {1..9}` | max images on one screen (default: saved, else 6) |
-| `-f`, `--min-fill` | minimum screen area a page must cover (default: saved, else 0.85) |
+| `-n`, `--per-page {1..9}` | maximum images on one screen (default: saved, else 6) |
+| `-f`, `--min-fill` | minimum share of the screen a page must cover (default: saved, else 0.85) |
 | `-r`, `--recursive` | walk subfolders |
-| `-s`, `--sort name\|mtime\|size` | order (default name, natural: `img10` after `img9`) |
-| `--shrink N` | downscale files longer than N px before sending (default: saved, else 2600, `0` = never) |
-| `-p`, `--port N` | fixed port (default 0 = the kernel picks a free one) |
-| `--browser CMD` | browser to drive (default: autodetect Chromium family, then your default) |
-| `--opener CMD` | what a click opens (default: saved, else `xdg-open`, e.g. `--opener gwenview`) |
+| `-s`, `--sort name\|mtime\|size` | order (default by name, naturally: `img10` after `img9`) |
+| `--shrink N` | downscale files longer than N px before sending them (default: saved, else 2600; `0` = never) |
+| `-p`, `--port N` | fixed port (default 0, the kernel picks a free one) |
+| `--browser CMD` | which browser to drive (default: autodetect Chromium, then your default) |
+| `--opener CMD` | what clicking an image launches (default: saved, else `xdg-open`) |
 | `--files-only` | show exactly the files given, not their folder |
-| `--no-open` | serve and print the URL, do not open a window |
-| `--idle N` | exit after N idle seconds with no viewer (default 45, `0` = never) |
-| `--list` | print the resolved file list and exit (`*` marks the start image) |
+| `--no-open` | serve and print the URL without opening a window |
+| `--idle N` | exit after N idle seconds with no viewer (default 45; `0` = never) |
+| `--list` | print the resolved file list and exit (`*` marks the starting image) |
 | `--version` | print the version and exit |
 
-Videos in the folder are skipped and counted. When you open a single image, that image
-is outlined so you can see where you came in.
+Videos in the folder are skipped and counted. When you open a single image, it is outlined so
+you can see where you came in.
 
 ## Settings
 
-Six preferences are remembered in `~/.config/kehys/settings.json`, saved the moment you
-change them and read back at startup. `settings.example.json` in the repo is the same shape
-with the defaults, if you would rather write the file by hand before the first run.
+Six preferences are remembered in `~/.config/kehys/settings.json`, written the moment you change
+them and read back at startup. `settings.example.json` in the repo has the same shape with the
+defaults, if you would rather write the file yourself before the first run.
 
 | key | default | what it does |
 |---|---|---|
 | `minFill` | `0.85` | share of the screen a page must cover; `↑` `↓` (`[` `]`) change it |
-| `perPage` | `6` | max images on one screen; `1`–`9` |
+| `perPage` | `6` | maximum images on one screen; `1`–`9` |
 | `metaScale` | `0.7` | metadata text size; `m` + `↑` `↓` |
 | `shrink` | `2600` | downscale images longer than this edge before sending; `0` = never |
-| `opener` | `""` | command a click launches (empty = `xdg-open`, else e.g. `"gwenview"`) |
-| `hud` | `"auto"` | the info line: `auto` (small windows), `always`, `never`; `h` cycles it |
+| `opener` | `""` | command a click launches (empty means `xdg-open`) |
+| `hud` | `"auto"` | the info line: `auto`, `always`, `never`; `h` cycles it |
 
-Flags still win for the run that passes them (`-f 0.9`, `-n 4`, `--shrink 0`,
-`--opener gwenview`), and the saved values are what the keys start from. Delete the file to
-return to the defaults. Values are clamped on the way in, so a hand-edited `0.1` becomes
-`0.5` instead of a crash.
+A flag still wins for the run that passes it (`-f 0.9`, `-n 4`, `--shrink 0`,
+`--opener gwenview`), and the saved values are where the keys start from. Delete the file to go
+back to the defaults. Values are clamped on the way in, so a hand-edited `0.1` becomes `0.5`
+instead of an argument with the parser.
 
 ## Speed
 
-Opening a folder does not size it up front. Names come from one directory read;
-dimensions stream in as pages need them, in chunks, with a 16-thread reader, a persistent
-cache (`~/.cache/kehys/dims.sqlite`) and a background sweep that keeps paging paid for.
+Opening a folder does not size it up front. Names come from a single directory read, and
+dimensions stream in as pages need them, in chunks, using a 16-thread reader, a persistent cache
+at `~/.cache/kehys/dims.sqlite`, and a background sweep so that paging ahead is already paid for
+by the time you get there.
 
-Measured on the author's box, 2 532 images on an sshfs mount: the page is painted in
-**165 ms** with a warm cache (322 ms cold), and the whole folder finishes sizing in 1–8 s
-behind you. `scripts/probe_speed.js` reproduces that on your own folder, which is the
-number that matters.
+Measured on a 2 532-image folder on an sshfs mount: the first page is painted in **165 ms** with
+a warm cache (322 ms cold), and the whole folder finishes measuring within 1 to 8 seconds behind
+you. `scripts/probe_speed.js` reproduces that on your own folder, which is the number that
+actually matters.
 
-Images are served `no-cache` with an ETag, so a re-exported crop shows up on the next
-page turn instead of an hour later, and a repeat render is still a 304. The cache stores
-the file size it measured, so a file re-exported over the same path is noticed and the
-page is re-laid instead of silently keeping the old aspect ratio.
+Images are served `no-cache` with an ETag, so a re-exported crop appears on the next page turn
+rather than an hour later, while a repeat render is still a cheap 304. The cache records the file
+size it measured, so a file re-exported over the same path is noticed and the page is re-laid
+instead of quietly keeping the old aspect ratio.
 
 ## Honest notes
 
-- **Prior art.** Comic readers have shown one wide page or two portrait pages since
-  Comix/MComix, and the "justified layout" maths (equal-height rows, native aspect, no
-  cropping) is everywhere from Flickr to every gallery plugin. kehys's own bit is small:
-  making the screen-fill ratio the objective and the image count the variable, then
-  paging that. If you know MComix, think of this as that heuristic opened up from {1,2}
-  to {1..6} for ordinary photo folders.
-- **The name.** `kehys` is Finnish for *frame*, and it was checked before committing to it:
-  free on PyPI, npm, crates.io and the AUR as of 2026-12-13. The project was called `folio`
-  until then, which was taken in all four places — hence the rename. (The prior-art research
-  in `docs/` was written under the old name and says so.)
-- **The window is a browser.** That is the price for responsive packing with no GUI
-  toolkit dependency, and it means no renderer that is not a browser.
-- **The server** binds 127.0.0.1 (ephemeral port by default), refuses a non-loopback
-  `Host` on every route, never takes a path from a request (routes are index-keyed and
-  bounds-checked), and the mutating routes need POST plus a per-run token, so another
-  page in your browser cannot drive it.
-- **Formats.** Whatever Pillow can open can be transcoded for display, so TIFF, HEIC and
-  friends show up even though browsers cannot decode them natively. Animated GIF and WebP
-  are passed through untouched while they are under the transcode threshold, so the browser
-  plays them; above it they are re-encoded and only the first frame survives. If you would
-  rather see the frame than the animation, that is what the threshold is for.
+- **Prior art.** Comic readers have shown one wide page or two portrait pages since Comix and
+  MComix, and the "justified layout" mathematics (equal-height rows, native aspect, no cropping)
+  is everywhere from Flickr to every gallery plugin. kehys's own contribution is small: it makes
+  the screen-fill ratio the objective and the image count the variable, then pages the result. If
+  you know MComix, this is that heuristic opened up from {1,2} to {1..6} for ordinary photo
+  folders.
+- **The name.** `kehys` is Finnish for *frame*. It was checked before being settled on: free on
+  PyPI, npm, crates.io and in the AUR as of 2026-12-13. The project was called `folio` until then,
+  which was taken in all four places, hence the rename. The research in `docs/` was written under
+  the old name and still says so.
+- **The window is a browser.** That is the price for responsive packing without a GUI toolkit
+  dependency, and it means there is no renderer here that is not a browser.
+- **The server** binds loopback (an ephemeral port by default), refuses a non-loopback `Host` on
+  every route, never accepts a filesystem path from a request (routes are index-keyed and
+  bounds-checked), and every mutating route needs a POST plus a per-run token. Another page in
+  your browser cannot drive it.
+- **Formats.** Whatever Pillow can open can be transcoded for display, so TIFF, HEIC and their
+  friends show up even though browsers cannot decode them. Animated GIF and WebP pass through
+  untouched while they are under the transcode threshold, so the browser plays them; above it
+  they are re-encoded and only the first frame survives. If you would rather have the frame than
+  the animation, lowering the threshold is how you get it.
 
 ## Caches
 
 Two of them, both safe to delete and both rebuilt on demand:
 
-- `~/.cache/kehys/dims.sqlite` — measured dimensions, stamped with each file's size, so a
+- `~/.cache/kehys/dims.sqlite` holds measured dimensions, stamped with each file's size so a
   re-export is noticed. This is what makes a second look at a big folder instant.
-- `~/.cache/kehys/thumbs/` — the overview's 200 px JPEGs, bounded at 6 000 files (about 8 MB),
-  oldest first (count-bounded, so that is roughly 7–15 MB depending on how much detail the
-  pictures carry). A fresh run answers a thumbnail in 1–2 ms from here instead of decoding again.
+- `~/.cache/kehys/thumbs/` holds the overview's 200 px JPEGs. It is bounded by count (6 000
+  files, which works out at roughly 7–15 MB depending on how much detail the pictures carry) and
+  the oldest are pruned first. A fresh run answers a thumbnail from here in 1–2 ms instead of
+  decoding it again.
 
-`XDG_CACHE_HOME` moves both. `~/.config/kehys/settings.json` is the only thing worth keeping.
+`XDG_CACHE_HOME` moves both. `~/.config/kehys/settings.json` is the only file in there worth
+keeping.
 
 ## Tests
 
 ```sh
-python3 scripts/test_layout.py     # the 85 % rule and the packing cases (needs node)
-python3 scripts/test_server.py     # dimensions, repair, metadata, token gate, ETag, Host
-node scripts/audit_geometry.js 9333 http://127.0.0.1:PORT/?noclose   # live DOM geometry
-node scripts/probe_speed.js 9333 "http://127.0.0.1:PORT/?noclose"    # time to first page
-node scripts/probe_anchor.js 9333 "http://127.0.0.1:PORT/?noclose"   # stays on your picture
-node scripts/probe_meta.js 9333 "http://127.0.0.1:PORT/?noclose"     # the strips, and the copy
+python3 scripts/test_layout.py      # the 85 % rule and the packing cases (needs node)
+python3 scripts/test_server.py      # dimensions, repair, metadata, token gate, ETag, Host
 python3 scripts/test_sortrace_server.py   # forced interleavings: epoch, verify, anchor
+node scripts/probe_meta.js 9333 "http://127.0.0.1:PORT/?noclose"     # strips and copying
 node scripts/probe_gridblocks.js 9333 "http://127.0.0.1:PORT/?noclose"  # the overview's blocks
-node scripts/probe_sortrace.js 9333 "http://127.0.0.1:PORT/?noclose"   # late sizing answers
-python3 scripts/mktest.py [dir]        # 9 known shapes
-python3 scripts/mkcomfy.py [dir]       # PNGs carrying ComfyUI prompt data
-python3 scripts/mkdemo.py [dir]        # the abstract plates used in the screenshots
+node scripts/probe_sortrace.js 9333 "http://127.0.0.1:PORT/?noclose"    # late sizing answers
+node scripts/probe_anchor.js 9333 "http://127.0.0.1:PORT/?noclose"      # stays on your picture
+node scripts/audit_geometry.js 9333 "http://127.0.0.1:PORT/?noclose"    # live DOM geometry
+node scripts/probe_speed.js 9333 "http://127.0.0.1:PORT/?noclose"       # time to first page
+
+python3 scripts/mktest.py [dir]          # 9 known shapes
+python3 scripts/mktest.py [dir] --many 300   # the 300-image folder the grid probes want
+python3 scripts/mkcomfy.py [dir]         # PNGs carrying ComfyUI prompt data
+python3 scripts/mkdemo.py [dir]          # the abstract plates used in the screenshots
 ```
 
-`test_server.py` and `test_sortrace_server.py` both accept a path to a different binary
-(`KEHYS_BIN`, `KEHYS_SRC`), which is how the negative controls work: remove a guard, run the
-suite against the copy, and watch it fail. A test that cannot fail is decoration.
+The two Python suites need no browser. The rest drive a headless Chromium over the DevTools
+protocol; start one with `google-chrome --headless=new --remote-debugging-port=9333 about:blank`.
+Add `?noclose` to the viewer URL, or the pagehide beacon shuts the server down in the middle of
+the test.
 
-The two python suites need no browser. The rest drive a headless Chromium over the
-DevTools protocol; start one with
-`google-chrome --headless=new --remote-debugging-port=9333 about:blank`. Add `?noclose`
-to the viewer URL or the pagehide beacon shuts the server down mid-test.
+`test_server.py` and `test_sortrace_server.py` both accept a path to a different binary
+(`KEHYS_BIN`, `KEHYS_SRC`), which is how the negative controls are run: take a guard out, point
+the suite at the copy, and watch it fail. A test that cannot fail is decoration.
 
 ## License
 
