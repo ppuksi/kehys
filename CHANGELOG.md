@@ -3,6 +3,26 @@
 Versions are dated; kehys is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.19 — 2026-12-13
+
+Published: `https://github.com/ppuksi/kehys`.
+
+**Fixed**
+- `Home` and `End` moved the page pointer without moving the loaded window. After a jump to the
+  far end of a folder the window can be a single image wide, so `Home` could not reach the top
+  at all and `End` could not reach the bottom from the top. Both now move the window and fetch
+  what they need. Found by making the probes portable enough to run on a public demo set.
+
+**Added for the public repository**
+- Six screenshots in `docs/screenshots/`, captured from a generated demo set
+  (`scripts/mkdemo.py`: 25 abstract plates in six ratios). Nothing personal is on display, and
+  the set is reproducible from the seed.
+- `scripts/mktest.py --many N`: the 300-file folder the overview-grid probes need, with mtimes
+  reversed so a re-sort is not a no-op.
+- The probes no longer assume the machine they were written on: they look for a prompt wherever
+  it is, compare against the file the page actually shows, and skip cleanly when a folder cannot
+  exercise them.
+
 ## 0.18 — 2026-12-13
 
 Second audit (`docs/AUDIT_0_17_2026-12-13.md`, Reviewer B, briefed to try to break the tests as
