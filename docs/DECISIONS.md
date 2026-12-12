@@ -117,3 +117,22 @@ once, while looking at a folder.
 
 **Would change it if**: he starts wanting remembered per-folder settings, at which point the
 right shape is probably a tiny keyfile in `~/.config/folio/`, not a growing YAML.
+
+## 9. Generation metadata is read from the file, and copied with a click
+
+**Decision.** `/api/meta` parses the prompt graph out of the image's text chunks and returns
+a small summary (`gen`); the raw graph lives behind `/api/prompt`, fetched only when a strip
+is clicked to copy.
+
+**Why.** A generated image is a recipe as much as a picture: the prompt, the checkpoint, the
+sampler settings and the seed are the point. Printing the whole graph in the panel would be
+fifty kilobytes of JSON on screen, and shipping it inside `/api/meta` would make every hover
+fetch it.
+
+**Cost.** The reader is a heuristic: it follows the sampler's links (positive, negative,
+model, latent) and only falls back to "longest text in the graph" when there is no
+recognisable sampler. A graph stored only in ComfyUI's *UI* format (`workflow`, widget
+arrays) is not summarised, though it can still be copied raw.
+
+**Would change it if**: the UI-format graph has to be summarised too, which means a second
+parser and a schema per node type.

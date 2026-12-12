@@ -40,6 +40,9 @@ echo "installed icons"
 sed "s|^Exec=[^ ]*|Exec=${BIN}/folio|" "$SRC/packaging/folio.desktop" > "$APPS/folio.desktop"
 sed "s|^Exec=[^ ]*|Exec=${BIN}/folio|" "$SRC/packaging/folio-servicemenu.desktop" \
     > "$SERVICEMENU/folio.desktop"
+# Plasma 6 runs service menus through KIO, which refuses a .desktop that is not
+# executable with "You are not authorized to execute this file".
+chmod 755 "$SERVICEMENU/folio.desktop"
 update-desktop-database "$APPS" >/dev/null 2>&1 || true
 kbuildsycoca6 --noincremental >/dev/null 2>&1 || kbuildsycoca5 --noincremental >/dev/null 2>&1 || true
 echo "installed desktop entries (Dolphin: right-click a folder -> View in Folio)"

@@ -240,6 +240,115 @@ def read_exif(im) -> dict:
     return out
 
 
+PROMPT_KEYS = ("prompt", "workflow", "parameters", "Description", "Comment")
+
+
+def png_text(im) -> dict[str, str]:
+    """The text chunks a generator writes: ComfyUI puts its API graph in 'prompt' and
+    the UI graph in 'workflow'; A1111 puts its block in 'parameters'."""
+    out: dict[str, str] = {}
+    text = getattr(im, "text", None) or {}
+    for key in PROMPT_KEYS:
+        val = im.info.get(key)
+        if val is None and isinstance(text, dict):
+            val = text.get(key)
+        if isinstance(val, (bytes, bytearray)):
+            val = bytes(val).decode("utf-8", "replace")
+        if isinstance(val, str) and val.strip():
+            out[key] = val
+    return out
+
+
+def _link(value):
+    """ComfyUI links are [node_id, output_index]."""
+    if isinstance(value, list) and value and isinstance(value[0], (str, int)):
+        return str(value[0])
+    return None
+
+
+def _node_text(node) -> str:
+    inputs = (node or {}).get("inputs") or {}
+    for key in ("text", "prompt", "string", "value", "text_g", "text_l"):
+        v = inputs.get(key)
+        if isinstance(v, str) and v.strip():
+            return v
+    return ""
+
+
+def comfy_summary(raw: str) -> dict:
+    """ComfyUI's API graph, boiled down to the fields a person actually reads.
+
+    Follows the sampler's own links (positive/negative/model/latent) instead of guessing
+    by node type, because the interesting text is whichever CLIP encode feeds it."""
+    try:
+        graph = json.loads(raw)
+    except Exception:
+        return {}
+    if not isinstance(graph, dict):
+        return {}
+    nodes = {str(k): v for k, v in graph.items()
+             if isinstance(v, dict) and v.get("class_type")}
+    out: dict = {}
+    sampler = next((v for v in nodes.values() if "KSampler" in str(v.get("class_type"))), None)
+    if sampler:
+        si = sampler.get("inputs") or {}
+        for key in ("positive", "negative"):
+            nid = _link(si.get(key))
+            if nid in nodes:
+                txt = _node_text(nodes[nid])
+                if txt:
+                    out[key] = txt
+        model = _link(si.get("model"))
+        for _ in range(8):                       # LoRA chains sit between sampler and loader
+            if not model or model not in nodes:
+                break
+            mi = nodes[model].get("inputs") or {}
+            name = mi.get("ckpt_name") or mi.get("unet_name")
+            if isinstance(name, str):
+                out["model"] = name
+                break
+            model = _link(mi.get("model"))
+        latent = _link(si.get("latent_image"))
+        li = (nodes.get(latent) or {}).get("inputs") or {}
+        if isinstance(li.get("width"), int) and isinstance(li.get("height"), int):
+            out["size"] = f"{li['width']}×{li['height']}"
+        for src, dst in (("sampler_name", "sampler"), ("scheduler", "scheduler"),
+                         ("steps", "steps"), ("cfg", "cfg"), ("denoise", "denoise")):
+            if si.get(src) is not None:
+                out[dst] = si[src]
+        for seed_key in ("seed", "noise_seed"):
+            if si.get(seed_key) is not None:
+                out["seed"] = si[seed_key]
+                break
+    loras = [str((n.get("inputs") or {}).get("lora_name")) for n in nodes.values()
+             if "Lora" in str(n.get("class_type")) and (n.get("inputs") or {}).get("lora_name")]
+    if loras:
+        out["loras"] = loras
+    if "positive" not in out:
+        texts = [t for t in (_node_text(n) for n in nodes.values()) if t]
+        if texts:
+            out["positive"] = max(texts, key=len)
+    return out
+
+
+def a1111_summary(raw: str) -> dict:
+    """Automatic1111 style: prompt, then 'Negative prompt:' and a key: value tail."""
+    out: dict = {}
+    lines = [ln for ln in raw.strip().splitlines() if ln.strip()]
+    if lines:
+        out["positive"] = lines[0].strip()
+    for line in lines[1:]:
+        low = line.lower()
+        if low.startswith("negative prompt:"):
+            out["negative"] = line.split(":", 1)[1].strip()
+        elif low.startswith(("steps:", "sampler:", "model:", "size:")):
+            for part in line.split(","):
+                if ":" in part:
+                    k, v = part.split(":", 1)
+                    out[k.strip().lower()] = v.strip()
+    return out
+
+
 def open_external(target: str, opener: str = "") -> str:
     """Hand the file to the default image app (or to the --opener command)."""
     cmd = shlex.split(opener) if opener else ["xdg-open"]
@@ -392,6 +501,7 @@ class State:
         self._dims: dict[int, tuple[int, int, int]] = {}   # idx -> (w, h, size_at_read)
         self._cache: "OrderedDict[int, tuple[bytes, str]]" = OrderedDict()
         self._meta: dict[int, dict] = {}
+        self._prompts: OrderedDict[int, str] = OrderedDict()
         self.token = secrets.token_urlsafe(18)             # mutating routes need it
         self._lock = threading.Lock()
         cache_root = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
@@ -491,11 +601,45 @@ class State:
                 exif = read_exif(im)
                 if exif:
                     info["exif"] = exif
+                texts = png_text(im)
+                raw = ""
+                if "prompt" in texts and texts["prompt"].lstrip().startswith("{"):
+                    summary = comfy_summary(texts["prompt"])
+                    if summary:
+                        info["gen"] = summary
+                    raw = texts["prompt"]
+                elif "parameters" in texts:
+                    summary = a1111_summary(texts["parameters"])
+                    if summary:
+                        info["gen"] = summary
+                    raw = texts["parameters"]
+                elif "workflow" in texts and texts["workflow"].lstrip().startswith("{"):
+                    raw = texts["workflow"]
+                if raw:
+                    info["promptChars"] = len(raw)
+                    with self._lock:
+                        self._prompts[idx] = raw
+                        while len(self._prompts) > 48:
+                            self._prompts.popitem(last=False)
         except Exception:
             pass
         with self._lock:
             self._meta[idx] = info
         return info
+
+    def prompt(self, idx: int) -> dict:
+        """The raw generation text for one image: ComfyUI's API graph, or A1111's block.
+
+        Kept out of /api/meta because it is tens of kilobytes; the page fetches it only
+        when the panel is clicked to copy."""
+        with self._lock:
+            if idx in self._prompts:
+                self._prompts.move_to_end(idx)
+                return {"text": self._prompts[idx], "chars": len(self._prompts[idx])}
+        self.meta(idx)              # fills the prompt cache as a side effect
+        with self._lock:
+            text = self._prompts.get(idx, "")
+        return {"text": text, "chars": len(text)}
 
     def payload(self, idx: int) -> tuple[bytes, str]:
         """Original bytes when small enough, else a cached downscale.
@@ -609,6 +753,16 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self._send(400, b"bad index", "text/plain")
             return self._send(200, json.dumps(self.state.meta(idx)).encode(),
+                              "application/json")
+        if path == "/api/prompt":
+            q = parse_qs(url.query)
+            try:
+                idx = int(q.get("i", ["-1"])[0])
+                if not 0 <= idx < len(self.state.files):
+                    raise ValueError
+            except ValueError:
+                return self._send(400, b"bad index", "text/plain")
+            return self._send(200, json.dumps(self.state.prompt(idx)).encode(),
                               "application/json")
         if path == "/api/verify":
             q = parse_qs(url.query)
@@ -737,16 +891,23 @@ PAGE = r"""<!doctype html>
   #hint { position:fixed; left:0; right:0; bottom:34px; text-align:center; color:var(--dim);
           opacity:0; transition:opacity .4s; pointer-events:none; text-shadow:0 1px 3px #000; }
   #hint.on { opacity:1; }
-  #meta { position:fixed; left:14px; bottom:40px; max-width:min(84ch, 66vw);
-          background:rgba(23,25,30,0.94); border:1px solid rgba(255,255,255,0.10);
-          border-radius:10px; padding:10px 13px; font-size:12px; line-height:1.55;
-          box-shadow:0 8px 28px rgba(0,0,0,0.5); pointer-events:none;
-          opacity:0; transform:translateY(5px); transition:opacity .16s, transform .16s; }
-  #meta.on { opacity:1; transform:none; }
-  #meta .row { display:grid; grid-template-columns:10ch 1fr; gap:1px 12px; }
-  #meta .k { color:var(--dim); }
-  #meta .v { color:var(--fg); overflow-wrap:anywhere; }
-  #meta .sep { height:1px; background:rgba(255,255,255,0.09); margin:7px 0; }
+  .cell .meta { position:absolute; left:0; right:0; bottom:0; padding:6px 8px 7px;
+                background:linear-gradient(to top, rgba(6,7,10,.95), rgba(6,7,10,.72) 70%,
+                           rgba(6,7,10,.30));
+                border-top:1px solid rgba(255,255,255,.12); cursor:pointer;
+                font-size:11px; line-height:1.4; color:var(--fg);
+                text-shadow:0 1px 2px rgba(0,0,0,.85);
+                opacity:0; transform:translateY(4px); transition:opacity .14s, transform .14s;
+                pointer-events:none; }
+  .cell .meta.on { opacity:1; transform:none; pointer-events:auto; }
+  .cell .meta .chips { display:flex; flex-wrap:wrap; gap:0 8px; color:#eef2f8; }
+  .cell .meta .chips span { white-space:nowrap; }
+  .cell .meta .chips span + span::before { content:"·"; color:#9aa3b2; margin-right:8px; }
+  .cell .meta .sub, .cell .meta .pr { overflow:hidden; display:-webkit-box;
+                -webkit-box-orient:vertical; }
+  .cell .meta .sub { color:#b3bccb; -webkit-line-clamp:2; }
+  .cell .meta .pr { color:#d8e8ff; -webkit-line-clamp:3; margin-top:1px; }
+  .cell .meta .pr.empty { display:none; }
   #empty { position:fixed; inset:0; display:none; align-items:center; justify-content:center;
            color:var(--dim); font-size:14px; }
 </style>
@@ -756,7 +917,6 @@ PAGE = r"""<!doctype html>
 <div id="empty">no images here</div>
 <div id="hud"></div>
 <div id="hint"></div>
-<div id="meta"></div>
 <div id="bar"></div>
 <script>
 "use strict";
@@ -856,13 +1016,12 @@ let pending = 0;              // a page turn waiting for dimensions
 const stage = document.getElementById("stage");
 const hud = document.getElementById("hud");
 const hint = document.getElementById("hint");
-const metaBox = document.getElementById("meta");
 const bar = document.getElementById("bar");
 
 /* ------------------------------------------------------------- metadata -- */
 
-let metaPinned = null;      // file index pinned with the m key
-let hoverTimer = 0;
+let hoverTimer = 0;          // hover reveal delay
+let metaAll = false;         // "m": every panel on the page at once
 
 function humanBytes(n) {
   const units = ["B", "kB", "MB", "GB", "TB"];
@@ -881,46 +1040,124 @@ function fetchMeta(idx) {
   return state.metaCache.get(idx);
 }
 
-async function showMeta(idx) {
-  const m = await fetchMeta(idx);
-  if (!m) return;
-  const rows = [];
-  rows.push(["File", m.name]);
-  if (m.w) rows.push(["Pixels", `${m.w} × ${m.h}`]);
-  else rows.push(["Pixels", "could not be read"]);
-  if (m.bytes) rows.push(["Bytes", humanBytes(m.bytes)]);
-  if (m.format) rows.push(["Format", m.format + (m.mode ? " · " + m.mode : "")]);
-  if (m.mtime) rows.push(["Modified", m.mtime]);
-  const exif = m.exif || {};
-  const keys = Object.keys(exif);
-  if (keys.length) rows.push([null, null]);
-  for (const k of keys) rows.push([k, exif[k]]);
-  rows.push([null, null]);
-  rows.push(["Path", m.path]);
-  metaBox.innerHTML = rows
-    .map(([k, v]) => (k === null
-      ? '<div class="sep"></div>'
-      : `<div class="row"><span class="k">${escapeHtml(k)}</span>` +
-        `<span class="v">${escapeHtml(String(v))}</span></div>`))
-    .join("");
-  metaBox.classList.add("on");
+/* One panel per image, overlaid on its bottom edge: at most three lines, because the
+   old stacked label/value dump covered half the screen after two images. */
+function metaHtml(m) {
+  const chips = [m.w ? `${m.w}×${m.h}` : "unreadable"];
+  if (m.bytes) chips.push(humanBytes(m.bytes));
+  if (m.format) chips.push(m.format + (m.mode ? " " + m.mode : ""));
+  if (m.mtime) chips.push(m.mtime);
+  let html = `<div class="chips">${chips.map((c) =>
+    `<span>${escapeHtml(String(c))}</span>`).join("")}</div>`;
+
+  const exif = Object.values(m.exif || {}).filter(Boolean);
+  if (exif.length) html += `<div class="sub">${escapeHtml(exif.join(" · "))}</div>`;
+
+  const g = m.gen || {};
+  const gen = [];
+  if (g.model) gen.push(g.model);
+  if (g.sampler) gen.push(String(g.sampler));
+  if (g.steps !== undefined) gen.push(g.steps + " steps");
+  if (g.cfg !== undefined) gen.push("cfg " + g.cfg);
+  if (g.size && g.size !== `${m.w}×${m.h}`) gen.push(g.size);   // say it once
+  if (g.seed !== undefined) gen.push("seed " + g.seed);
+  if (Array.isArray(g.loras) && g.loras.length)
+    gen.push(g.loras.length + " lora" + (g.loras.length > 1 ? "s" : ""));
+  if (gen.length) html += `<div class="sub">${escapeHtml(gen.join(" · "))}</div>`;
+  const pos = (g.positive || "").replace(/\s+/g, " ").trim();
+  if (pos) html += `<div class="pr">${escapeHtml(pos)}</div>`;
+  return html;
 }
 
-function hideMeta(force) {
-  if (metaPinned !== null && !force) return;
-  metaBox.classList.remove("on");
+function cellsOnPage() {
+  return [...document.querySelectorAll(".cell")];
 }
 
-function toggleMeta() {
-  if (metaPinned !== null) {
-    metaPinned = null;
-    metaBox.classList.remove("on");
+async function fillMeta(cell) {
+  const box = cell.querySelector(".meta");
+  if (!box || box.dataset.filled) return box;
+  const m = await fetchMeta(parseInt(cell.dataset.idx, 10));
+  if (m) { box.innerHTML = metaHtml(m); box.dataset.filled = "1"; }
+  return box;
+}
+
+async function showMeta(cell) {
+  const box = await fillMeta(cell);
+  if (!box) return;
+  for (const other of cellsOnPage()) {
+    if (other !== cell) {
+      const b = other.querySelector(".meta");
+      if (b) b.classList.remove("on");
+    }
+  }
+  box.classList.add("on");
+}
+
+function hideMeta(now) {
+  if (metaAll) return;
+  for (const cell of cellsOnPage()) {
+    const box = cell.querySelector(".meta");
+    if (box && now) box.classList.remove("on");
+  }
+}
+
+async function toggleMeta() {
+  metaAll = !metaAll;
+  const cells = cellsOnPage();
+  if (!metaAll) {
+    for (const cell of cells) {
+      const box = cell.querySelector(".meta");
+      if (box) box.classList.remove("on");
+    }
+    showHint("metadata off", 900);
     return;
   }
-  const pg = state.pages[state.page];
-  if (!pg) return;
-  metaPinned = pg.start;
-  showMeta(metaPinned);
+  await Promise.all(cells.map(fillMeta));
+  for (const cell of cells) {
+    const box = cell.querySelector(".meta");
+    if (box) box.classList.add("on");
+  }
+  showHint("metadata on — click a panel to copy the prompt, shift-click for the raw JSON", 2600);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) { /* no clipboard-write permission: fall back to the legacy path */ }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;left:-9999px;top:0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function copyPrompt(cell, raw) {
+  const idx = parseInt(cell.dataset.idx, 10);
+  let text = "";
+  if (raw) {
+    try {
+      const r = await fetch(`/api/prompt?i=${idx}`);
+      if (r.ok) text = (await r.json()).text || "";
+    } catch (e) { /* fall through to the summary */ }
+  }
+  if (!text) {
+    const m = await fetchMeta(idx);
+    const g = (m && m.gen) || {};
+    text = g.positive || "";
+    if (g.negative) text += "\n\nNegative prompt: " + g.negative;
+    if (!text && m) text = m.name;
+  }
+  if (!text) { showHint("nothing to copy here", 1400); return; }
+  const ok = await copyText(text);
+  showHint(ok ? (raw ? "raw prompt JSON copied" : "prompt copied") : "clipboard refused", 1500);
 }
 
 function showHint(text, ms) {
@@ -1051,19 +1288,26 @@ function render() {
       el.dataset.idx = String(c.idx);
       el.title = state.names[c.idx] + "  (click to open in your image viewer)";
       el.addEventListener("mouseenter", () => {
-        if (metaPinned !== null) return;
         clearTimeout(hoverTimer);
-        hoverTimer = setTimeout(() => showMeta(c.idx), 650);
+        hoverTimer = setTimeout(() => showMeta(el), 650);
       });
       el.addEventListener("mouseleave", () => {
         clearTimeout(hoverTimer);
-        hideMeta();
+        hideMeta(true);
       });
       shownIdxs.push(c.idx);
       const img = document.createElement("img");
       img.decoding = "async";
       img.src = "/img/" + c.idx;
       el.appendChild(img);
+      const box = document.createElement("div");
+      box.className = "meta";
+      box.addEventListener("click", (ev) => {
+        ev.stopPropagation();          // the click is for the panel, not the external viewer
+        ev.preventDefault();
+        copyPrompt(el, ev.shiftKey);
+      });
+      el.appendChild(box);
       line.appendChild(el);
     }
     block.appendChild(line);
@@ -1087,17 +1331,17 @@ function render() {
   if (next) for (const row of next.lay.cellRows) {
     for (const c of row.cells) { const p = new Image(); p.src = "/img/" + c.idx; }
   }
-  if (state.page !== lastRenderedPage ||
-      (metaPinned !== null && !shownIdxs.includes(metaPinned))) {
-    lastRenderedPage = state.page;
-    metaPinned = null;
-    hideMeta(true);        // a reflow can leave the pinned file off the page
+  if (metaAll) {                        // keep the panels up across a page turn
+    Promise.all(cellsOnPage().map(fillMeta)).then(() => {
+      for (const cell of cellsOnPage()) {
+        const box = cell.querySelector(".meta");
+        if (box) box.classList.add("on");
+      }
+    });
   }
   verifyVisible(shownIdxs);
   flash();
 }
-
-let lastRenderedPage = -1;
 
 /* Images get re-exported over themselves. One stat per displayed file is enough
    to notice, and a correction re-lays the page instead of leaving it mis-packed. */
@@ -1276,8 +1520,8 @@ fetch("/api/list").then((r) => r.json()).then(async (m) => {
   document.title = "folio — " + m.title;
   state.lo = state.startIdx;
   state.hi = state.startIdx;
-  showHint("←  →  page   ·   click an image to open it   ·   m metadata   ·   " +
-           "1-9 per screen   ·   f fullscreen   ·   q quit", 6500);
+  showHint("←  →  page   ·   click an image to open it   ·   m metadata (click a panel to copy the prompt)   ·   " +
+           "1-9 per screen   ·   f fullscreen   ·   q quit", 7000);
   // only the first screenful is needed to paint; everything else streams in behind
   await ensureRange(state.startIdx, Math.max(24, state.maxPer * 4));
   if (state.hi === state.lo) {           // nothing readable at the start: try the top

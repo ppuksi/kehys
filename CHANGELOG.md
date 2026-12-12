@@ -3,6 +3,31 @@
 Versions are dated; folio is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.10 — 2026-12-12
+
+**Added**
+- A metadata strip on *every* image, not one box per page: three lines at most (pixel size,
+  bytes, format, date; then EXIF or the generation settings; then the prompt). `m` shows
+  them all at once, hover shows just one.
+- Generation metadata: ComfyUI's PNG `prompt` chunk is read through the sampler's own links,
+  so the strip shows the checkpoint (following LoRA chains back to the loader), sampler,
+  scheduler, steps, cfg, latent size, seed, LoRA count and the positive prompt. Automatic1111
+  `parameters` blocks work too.
+- Click a metadata strip to copy the prompt (with its negative prompt); shift-click copies the
+  whole raw graph as JSON through the new `/api/prompt` route. Clipboard with a legacy
+  textarea fallback, so it works in the Chromium app window.
+- `scripts/mkcomfy.py` builds PNGs carrying ComfyUI prompt data; `scripts/probe_meta.js`
+  checks the strips and reads the clipboard back.
+
+**Fixed**
+- Dolphin's "View in Folio" failed with *"You are not authorized to execute this file"*:
+  Plasma 6 runs service menus through KIO, which refuses a `.desktop` that is not itself
+  executable. `install.sh` now `chmod 755`s it.
+
+**Changed**
+- The single stacked label/value box is gone; it covered half the screen once two images were
+  in view.
+
 ## 0.9 — 2026-12-12
 
 The first pass that survived an independent audit. Everything before this is history.

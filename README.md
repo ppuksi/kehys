@@ -56,8 +56,9 @@ through to via KWin scripting; elsewhere that step is skipped.
 | `Home` `End` | first / last page |
 | `1`–`9` | max images per screen |
 | `[` `]` | pack tighter / bigger |
-| `m` | metadata panel (pixel size, bytes, format, EXIF) |
-| hover an image | same panel, after ~0.6 s |
+| `m` | metadata strips on/off (all images on the page) |
+| hover an image | its own strip, after ~0.6 s |
+| click a metadata strip | copy the prompt (shift-click: the raw graph JSON) |
 | click an image | open it in your default image app |
 | `o` | open this page's first image |
 | `f` / `Esc` | fullscreen on / off (`Esc` is the browser's own fullscreen exit) |
@@ -71,10 +72,19 @@ CSS can undo that.
 
 ## Metadata
 
-`m` pins a grey panel with the file's size in pixels and bytes, its format, its modified
-time, and the EXIF fields worth reading: camera, model, lens, exposure, aperture, ISO,
-focal length, taken date. Hovering any image shows the same for that one. A file the
-image library cannot open says so instead of inventing a pixel size.
+Every image carries its own strip along its bottom edge, three lines at most: pixel size,
+bytes, format and modified date; then EXIF (camera, lens, exposure, aperture, ISO, focal
+length) or the generation settings; then the prompt. `m` shows every strip on the page at
+once, and hovering one image reveals just its own after a moment.
+
+**Generated images are read properly.** ComfyUI writes its graph into a PNG text chunk, so
+the strip shows the checkpoint (following LoRA chains back to the loader), sampler, steps,
+cfg, latent size, seed, LoRA count and the positive prompt. Automatic1111's `parameters`
+block is understood too. Click a strip to copy the prompt text and its negative,
+shift-click to copy the whole raw graph as JSON, ready to paste back into ComfyUI. An image
+with no generation data copies its filename instead.
+
+A file the image library cannot open says so rather than inventing a pixel size.
 
 ## Options
 
@@ -141,7 +151,9 @@ python3 scripts/test_server.py     # dimensions, repair, metadata, token gate, E
 node scripts/audit_geometry.js 9333 http://127.0.0.1:PORT/?noclose   # live DOM geometry
 node scripts/probe_speed.js 9333 "http://127.0.0.1:PORT/?noclose"    # time to first page
 node scripts/probe_anchor.js 9333 "http://127.0.0.1:PORT/?noclose"   # stays on your picture
-node scripts/probe_meta.js 9333 "http://127.0.0.1:PORT/?noclose"     # the metadata panel
+node scripts/probe_meta.js 9333 "http://127.0.0.1:PORT/?noclose"     # the strips, and the copy
+python3 scripts/mktest.py [dir]        # 9 known shapes
+python3 scripts/mkcomfy.py [dir]       # PNGs carrying ComfyUI prompt data
 ```
 
 The two python suites need no browser. The rest drive a headless Chromium over the

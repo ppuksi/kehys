@@ -17,11 +17,31 @@ import time
 import urllib.error
 import urllib.request
 
-from PIL import Image
+from PIL import Image, ImageDraw
+from PIL.PngImagePlugin import PngInfo
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FOLIO = os.path.join(HERE, "folio")
 fails: list[str] = []
+
+# The generation metadata ComfyUI writes: an API graph keyed by node id, with the
+# sampler pointing at a LoRA which points at the checkpoint.
+COMFY_GRAPH = {
+    "3": {"class_type": "KSampler",
+          "inputs": {"seed": 424242, "steps": 28, "cfg": 6.5, "sampler_name": "dpmpp_2m",
+                     "scheduler": "karras", "model": ["8", 0], "positive": ["6", 0],
+                     "negative": ["7", 0], "latent_image": ["5", 0]}},
+    "4": {"class_type": "CheckpointLoaderSimple",
+          "inputs": {"ckpt_name": "juggernautXL_v9.safetensors"}},
+    "5": {"class_type": "EmptyLatentImage", "inputs": {"width": 1344, "height": 896}},
+    "6": {"class_type": "CLIPTextEncode",
+          "inputs": {"text": "a lone lighthouse on a basalt cliff, storm light", "clip": ["4", 1]}},
+    "7": {"class_type": "CLIPTextEncode",
+          "inputs": {"text": "blurry, watermark", "clip": ["4", 1]}},
+    "8": {"class_type": "LoraLoader",
+          "inputs": {"lora_name": "film_grain_v2.safetensors", "model": ["4", 0],
+                     "clip": ["4", 1]}},
+}
 
 
 def check(label, cond, detail=""):
@@ -55,6 +75,11 @@ def main() -> int:
                                                      quality=85)
     with open(os.path.join(tmp, "d_broken.jpg"), "wb") as fh:
         fh.write(b"not an image at all" * 100)
+    comfy = Image.new("RGB", (1024, 1024), (25, 35, 55))
+    info = PngInfo()
+    info.add_text("prompt", json.dumps(COMFY_GRAPH))
+    info.add_text("workflow", json.dumps({"nodes": [], "version": 0.4}))
+    comfy.save(os.path.join(tmp, "e_comfy.png"), pnginfo=info)
 
     proc = subprocess.Popen([sys.executable, FOLIO, "--no-open", "--idle", "60", tmp],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -76,7 +101,7 @@ def main() -> int:
             status, body = call(base + "api/list")
             manifest = json.loads(body) if status == 200 else {}
             check("manifest served", status == 200, status)
-            check("manifest lists the 4 files", manifest.get("total") == 4, manifest.get("total"))
+            check("manifest lists the 5 files", manifest.get("total") == 5, manifest.get("total"))
             check("manifest carries a session token", len(manifest.get("token", "")) >= 16,
                   manifest.get("token"))
 
@@ -104,6 +129,30 @@ def main() -> int:
             status, body = call(base + "api/meta?i=3")
             broken_meta = json.loads(body) if status == 200 else {}
             check("unreadable file reports no pixels", "w" not in broken_meta, broken_meta)
+
+            # Generation metadata: ComfyUI's graph in a PNG text chunk, read back as the
+            # fields a person wants and copied through /api/prompt.
+            status, body = call(base + "api/meta?i=4")
+            gen = (json.loads(body).get("gen") if status == 200 else {}) or {}
+            check("reads the prompt graph",
+                  gen.get("positive", "").startswith("a lone lighthouse")
+                  and gen.get("negative", "").startswith("blurry"), gen)
+            check("follows the sampler to the model through the LoRA",
+                  gen.get("model") == "juggernautXL_v9.safetensors", gen.get("model"))
+            check("carries sampler settings and latent size",
+                  gen.get("steps") == 28 and gen.get("cfg") == 6.5
+                  and gen.get("size") == "1344×896" and gen.get("seed") == 424242, gen)
+            check("lists the loras", gen.get("loras") == ["film_grain_v2.safetensors"],
+                  gen.get("loras"))
+            status, body = call(base + "api/prompt?i=4")
+            raw = json.loads(body) if status == 200 else {}
+            check("raw prompt graph is available for copying",
+                  raw.get("chars", 0) > 200 and "KSampler" in raw.get("text", ""), raw.get("chars"))
+            status, body = call(base + "api/prompt?i=0")
+            check("a plain JPEG has no prompt to copy",
+                  json.loads(body).get("chars") == 0 if status == 200 else False, status)
+            status, _ = call(base + "api/prompt?i=99")
+            check("prompt route bounds-checks the index", status == 400, status)
 
             # The image route revalidates instead of caching for an hour: a re-export
             # has to appear on the next page turn.

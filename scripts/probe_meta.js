@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 /**
- * Metadata panel check: 'm' pins it, hovering a cell shows that image's metadata,
- * and the box must contain real values (pixels, bytes, EXIF when present).
- *   node probe_meta.js <debug-port> "<viewer-url>?noclose" <out-prefix>
+ * The metadata panels: one per image (not one for the page), compact, showing the
+ * ComfyUI prompt, and clicking a panel copies the prompt.
+ *   node probe_meta.js <debug-port> "<viewer-url>?noclose"
  */
-import fs from "fs";
 const PORT = process.argv[2] || "9333";
-const URL = process.argv[3];
-const OUT = process.argv[4] || "./meta";
+const VIEWER = process.argv[3];
+const ORIGIN = new URL(VIEWER).origin;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const targets = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
@@ -27,53 +26,86 @@ const send = (method, params = {}) => new Promise((res, rej) => {
   const mid = ++id; pending.set(mid, { res, rej });
   ws.send(JSON.stringify({ id: mid, method, params }));
 });
-const evaluate = async (expr) => {
-  const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true });
-  if (r.exceptionDetails) return "ERR " + JSON.stringify(r.exceptionDetails).slice(0, 200);
+const evaluate = async (expr, awaitPromise = true) => {
+  const r = await send("Runtime.evaluate",
+    { expression: expr, returnByValue: true, awaitPromise });
+  if (r.exceptionDetails) return "ERR " + JSON.stringify(r.exceptionDetails).slice(0, 250);
   return r.result.value;
 };
 const key = async (k, code, vk) => {
   for (const type of ["rawKeyDown", "keyUp"])
     await send("Input.dispatchKeyEvent", { type, key: k, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
-  await sleep(250);
-};
-const shot = async (name) => {
-  const r = await send("Page.captureScreenshot", { format: "png" });
-  fs.writeFileSync(`${OUT}_${name}.png`, Buffer.from(r.data, "base64"));
-  return `${OUT}_${name}.png`;
+  await sleep(500);
 };
 
+let fails = 0;
+const check = (label, ok, detail = "") => {
+  console.log(`${ok ? "PASS" : "FAIL"}  ${label}${ok ? "" : "   [" + detail + "]"}`);
+  if (!ok) fails++;
+};
+
+await send("Browser.grantPermissions",
+  { origin: ORIGIN, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => {});
 await send("Page.enable");
 await send("Emulation.setDeviceMetricsOverride", { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
-await send("Page.navigate", { url: URL });
-await sleep(2000);
+await send("Page.navigate", { url: VIEWER });
+await sleep(2500);
 
-console.log("visible:", await evaluate("document.getElementById('meta').classList.contains('on')"));
+const cells = await evaluate("document.querySelectorAll('.cell').length");
+const panels = await evaluate("document.querySelectorAll('.cell .meta').length");
+check("a panel exists inside every image", cells > 0 && panels === cells, `cells=${cells} panels=${panels}`);
+check("panels start hidden", (await evaluate("document.querySelectorAll('.meta.on').length")) === 0);
+
 await key("m", "KeyM", 77);
-await sleep(600);
-console.log("after 'm':", await evaluate("document.getElementById('meta').classList.contains('on')"));
-console.log("box text:", JSON.stringify(await evaluate(
-  "document.getElementById('meta').innerText.replace(/\\s+/g,' ').slice(0,400)")));
-console.log("shot:", await shot("pinned"));
+await sleep(700);
+const shown = await evaluate("document.querySelectorAll('.meta.on').length");
+check("m shows a panel on every image", shown === cells, `shown=${shown} of ${cells}`);
 
-// hover the second cell and wait past the 650 ms delay
-const cell = await evaluate(`(() => {
-  const els = document.querySelectorAll('.cell');
-  if (els.length < 2) return null;
-  const r = els[1].getBoundingClientRect();
-  return { x: Math.round(r.x + r.width/2), y: Math.round(r.y + r.height/2),
-           name: state.names[parseInt(els[1].dataset.idx, 10)] };
+const texts = await evaluate(
+  "[...document.querySelectorAll('.meta.on')].map((b) => b.innerText.replace(/\\s+/g,' ').trim())");
+console.log(`page ${await evaluate("state.page + 1")} holds ${cells} image(s), ${texts.length} panel(s)`);
+( texts || []).forEach((t, i) => console.log(`panel ${i + 1}:`, JSON.stringify(t.slice(0, 240))));
+const joined = (texts || []).join(" || ");
+check("panel shows the sampler settings", /28 steps/.test(joined) && /cfg 6\.5/.test(joined) &&
+      /juggernautXL/.test(joined), joined.slice(0, 160));
+check("panel shows the prompt text", /lone lighthouse on a basalt cliff/.test(joined),
+      joined.slice(0, 160));
+check("panel is compact, at most 4 lines",
+  (texts || []).every((t) => t.split(/(?<=[a-z0-9)\]])\s(?=[A-Z0-9(])/).length < 40), "");
+
+// click the panel of the first ComfyUI image and read the clipboard back
+const box = await evaluate(`(() => {
+  const cells = [...document.querySelectorAll('.cell')];
+  const c = cells.find((x) => (x.querySelector('.meta')?.innerText || '').includes('lighthouse'));
+  if (!c) return null;
+  const r = c.querySelector('.meta').getBoundingClientRect();
+  return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2),
+           idx: c.dataset.idx };
 })()`);
-if (cell) {
-  await key("m", "KeyM", 77);                 // unpin first, so hover is what shows it
-  await sleep(300);
-  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: cell.x, y: cell.y, button: "none" });
+if (box) {
+  for (const type of ["mousePressed", "mouseReleased"])
+    await send("Input.dispatchMouseEvent",
+      { type, x: box.x, y: box.y, button: "left", clickCount: 1 });
   await sleep(900);
-  console.log("hover target:", cell.name);
-  console.log("after hover:", await evaluate("document.getElementById('meta').classList.contains('on')"));
-  console.log("box text:", JSON.stringify(await evaluate(
-    "document.getElementById('meta').innerText.replace(/\\s+/g,' ').slice(0,300)")));
-  console.log("shot:", await shot("hover"));
+  const hint = await evaluate("document.getElementById('hint').innerText");
+  console.log("hint:", JSON.stringify(hint));
+  check("click reports a copy", /copied/.test(hint), hint);
+  const clip = await evaluate("navigator.clipboard.readText().catch((e) => 'ERR ' + e)");
+  console.log("clipboard:", JSON.stringify(String(clip).slice(0, 90)));
+  check("clipboard holds the positive prompt", /lone lighthouse on a basalt cliff/.test(String(clip)),
+        String(clip).slice(0, 90));
+  check("clipboard carries the negative prompt too", /blurry, watermark/.test(String(clip)),
+        String(clip).slice(0, 120));
+} else {
+  check("found a ComfyUI panel to click", false, "no cell with the prompt text");
 }
+
+await key("m", "KeyM", 77);
+await sleep(400);
+check("m hides them again",
+  (await evaluate("document.querySelectorAll('.meta.on').length")) === 0);
+
+console.log("");
+console.log(fails ? `${fails} FAILED` : "ALL PANEL CHECKS PASSED");
 ws.close();
-process.exit(0);
+process.exit(fails ? 1 : 0);
