@@ -197,7 +197,8 @@ Two of them, both safe to delete and both rebuilt on demand:
 - `~/.cache/kehys/dims.sqlite` — measured dimensions, stamped with each file's size, so a
   re-export is noticed. This is what makes a second look at a big folder instant.
 - `~/.cache/kehys/thumbs/` — the overview's 200 px JPEGs, bounded at 6 000 files (about 8 MB),
-  oldest first. A fresh run answers a thumbnail in 1–2 ms from here instead of decoding again.
+  oldest first (count-bounded, so that is roughly 7–15 MB depending on how much detail the
+  pictures carry). A fresh run answers a thumbnail in 1–2 ms from here instead of decoding again.
 
 `XDG_CACHE_HOME` moves both. `~/.config/kehys/settings.json` is the only thing worth keeping.
 

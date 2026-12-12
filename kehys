@@ -562,7 +562,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.16"
+VERSION = "0.18"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -669,6 +669,7 @@ class State:
         self.stopped = threading.Event()
         self.start_index = 0
         self.start_anchor = False
+        self.anchor_path = ""
         self.dirs = sorted({os.path.dirname(f) for f in files})
         self.title = (os.path.basename(self.dirs[0]) if len(self.dirs) == 1
                       else f"{len(self.files)} images")
@@ -697,8 +698,10 @@ class State:
         mount the latency per file dominates, so 16 at a time beats a serial scan.
         """
         start = max(0, start)
-        epoch = self.dims_epoch
-        paths = self.files[start:start + count]
+        # the epoch and the slice must be read together: resort() swaps both under the lock
+        with self._lock:
+            epoch = self.dims_epoch
+            paths = self.files[start:start + count]
         if not paths:
             return []
         with self._lock:
@@ -727,12 +730,13 @@ class State:
                     # keyed by the path we measured, never by "whatever is at index i now"
                     fresh.append((by_index[i], w, h, size))
                 self.store.put_many(fresh)
-            if epoch != self.dims_epoch:
-                # the folder was re-ordered while this pass was running: these numbers
-                # belong to the old indices, so hand back "unknown" and let the next
-                # request ask about the order that is actually on screen
-                return [[0, 0] for _ in paths]
+            # Check and write under one lock: a check outside the lock is a window that a
+            # resort can walk through, and the audit walked through it (35 of 40 poisoned).
             with self._lock:
+                if epoch != self.dims_epoch:
+                    # these numbers belong to the old indices: hand back "unknown" and let
+                    # the next request ask about the order that is actually on screen
+                    return [[0, 0] for _ in paths]
                 self._dims.update(known)
         return [[known[i][0], known[i][1]] for i in range(start, start + len(paths))]
 
@@ -758,6 +762,9 @@ class State:
                 continue
             w, h = dimensions(path)
             with self._lock:
+                # the folder may have been re-ordered while this file was being measured
+                if idx >= len(self.files) or self.files[idx] != path:
+                    continue
                 self._dims[idx] = (w, h, size)
             self.store.put_many([(path, w, h, size)])
             if w > 0 and (cached is None or (cached[0], cached[1]) != (w, h)):
@@ -962,16 +969,21 @@ class State:
 
     def resort(self, sort_mode: str) -> int:
         """Re-order the folder while it is open (`s`). Everything keyed by index goes."""
-        self.files = sort_files(self.files, sort_mode)
-        self.sort_mode = sort_mode
-        self.dims_epoch += 1                   # in-flight sizing passes are now stale
-        with self._lock:
+        with self._lock:                       # one lock: the epoch must move with the list
+            self.files = sort_files(self.files, sort_mode)
+            self.sort_mode = sort_mode
+            self.dims_epoch += 1               # in-flight sizing passes are now stale
+            # "you came in here" is a file, not an index: follow it to its new place
+            if self.anchor_path and self.anchor_path in self.files:
+                self.start_index = self.files.index(self.anchor_path)
+            else:
+                self.start_index = 0
+                self.start_anchor = False
             self._dims.clear()
             self._meta.clear()
             self._prompts.clear()
             self._cache.clear()
             self._thumbs.clear()
-        self.start_index = 0
         return len(self.files)
 
     def settings_payload(self) -> dict:
@@ -1621,14 +1633,23 @@ function renderGrid() {
   }
   const sel = grid.querySelector(".gcell.sel");
   if (sel) sel.scrollIntoView({ block: "nearest" });
-  prefetchThumbs(state.gridStart + GRID_N);     // the block you are about to want
-  prefetchThumbs(state.gridStart - GRID_N);     // and the one you came from
+  // Warm the neighbours, but only after the block on screen has had its turn: the prefetch
+  // shares the server's two decode slots, and on a cold cache it was measurably slowing the
+  // pictures you are actually looking at.
+  const warmStart = state.gridStart;
+  clearTimeout(warmTimer);
+  warmTimer = setTimeout(() => {
+    if (!state.grid || state.gridStart !== warmStart) return;
+    prefetchThumbs(warmStart + GRID_N);          // the block you are about to want
+    if (warmStart > 0) prefetchThumbs(warmStart - GRID_N);   // and the one you came from
+  }, 700);
 }
 
 // The grid shows one screenful, and the next screenful is where you are most likely to go.
 // Warm those thumbnails in the background, two at a time, so the server's disk cache is
 // filled before you get there. The screen you are looking at already loads its own <img>s.
 const thumbWarmed = new Set();
+let warmTimer = 0;
 
 function prefetchThumbs(from) {
   const queue = [];
@@ -1787,6 +1808,7 @@ async function cycleSort() {
   }
   state.sortBy = next;
   state.epoch++;
+  thumbWarmed.clear();                  // those indices mean other files now
   let m;
   try {
     const r = await fetch("/api/list");
@@ -1801,14 +1823,16 @@ async function cycleSort() {
   }
   state.names = m.files;
   state.total = m.total;
+  state.startIdx = m.startIndex || 0;
+  state.anchor = !!m.anchor;
   state.dims = [];
   state.pages = [];
   state.verified.clear();
   state.metaCache.clear();
-  state.lo = 0;
-  state.hi = 0;
-  await ensureRange(0, Math.max(24, state.maxPer * 4));
-  reflow(0);
+  state.lo = state.startIdx;
+  state.hi = state.startIdx;
+  await ensureRange(state.startIdx, Math.max(24, state.maxPer * 4));
+  reflow(state.startIdx);
   showHint("sorted by " + next, 1200);
 }
 
@@ -2032,6 +2056,7 @@ function render() {
 function verifyVisible(idxs) {
   const todo = idxs.filter((i) => !state.verified.has(i));
   if (!todo.length) return;
+  const epoch = state.epoch;      // an answer about the old order is worse than no answer
   // The server stats a bounded batch per call; ask in chunks rather than letting it
   // truncate a long list (the tail then never got checked but was marked anyway).
   for (let s = 0; s < todo.length; s += 24) {
@@ -2040,6 +2065,7 @@ function verifyVisible(idxs) {
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
         if (!j) return;                 // failed check stays retryable
+        if (epoch !== state.epoch) return;   // re-sorted or jumped: these indices moved
         chunk.forEach((i) => state.verified.add(i));
         if (!j.fixed) return;
         let repaired = 0;
@@ -2452,6 +2478,7 @@ def main(argv=None) -> int:
     state.start_index = start_index
     # remember whether a *file* was asked for: index 0 of a folder open is not an anchor
     state.start_anchor = bool(start_path and start_path in files)
+    state.anchor_path = start_path if state.start_anchor else ""
     roots = [p for p in (opts.paths or []) if os.path.isdir(to_path(p))]
     if len(roots) == 1:
         state.title = os.path.basename(os.path.normpath(to_path(roots[0]))) or state.title

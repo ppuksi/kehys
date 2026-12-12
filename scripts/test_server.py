@@ -21,7 +21,8 @@ from PIL import Image, ImageDraw
 from PIL.PngImagePlugin import PngInfo
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-KEHYS = os.path.join(HERE, "kehys")
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tif", ".tiff")
+KEHYS = os.environ.get("KEHYS_BIN") or os.path.join(HERE, "kehys")   # KEHYS_BIN: negative control
 fails: list[str] = []
 
 # The generation metadata ComfyUI writes: an API graph keyed by node id, with the
@@ -101,6 +102,11 @@ def main() -> int:
     sixteen.putdata([(i * 37) % 65535 for i in range(800 * 600)])
     sixteen.save(os.path.join(tmp, "h_sixteen.png"))
 
+    # A TIFF always goes through the transcode path, so it is the fixture that actually
+    # exercises the /img payload cache (small JPEGs are served raw and never cached).
+    Image.new("RGB", (1400, 1000), (90, 40, 120)).save(
+        os.path.join(tmp, "i_plate.tiff"), compression="tiff_lzw")
+
     # A text blob that is neither a graph nor an A1111 block must still show and copy.
     odd = Image.new("RGB", (900, 900), (40, 40, 25))
     note = PngInfo()
@@ -129,7 +135,7 @@ def main() -> int:
             manifest = json.loads(body) if status == 200 else {}
             check("manifest served", status == 200, status)
             on_disk = len([f for f in os.listdir(tmp)
-                           if f.lower().endswith((".jpg", ".png", ".webp", ".gif"))])
+                           if f.lower().endswith(IMAGE_EXTS)])
             check("manifest lists every image on disk", manifest.get("total") == on_disk,
                   f'{manifest.get("total")} vs {on_disk}')
             check("manifest carries a session token", len(manifest.get("token", "")) >= 16,
@@ -210,12 +216,19 @@ def main() -> int:
 
             # A re-exported file is a different file: neither cache may answer with the old
             # pixels (the in-memory caches used to be keyed by index only).
-            img_before = call(base + "img/1")[1]
-            Image.new("RGB", (1600, 900), (200, 20, 20)).save(wide, quality=85)
-            Image.new("RGB", (1600, 900), (20, 200, 20)).save(tall, quality=85)
-            img_after = call(base + "img/1")[1]
+            names = json.loads(call(base + "api/list")[1])["files"]
+            tiff_idx = names.index("i_plate.tiff")
+            img_before = call(base + f"img/{tiff_idx}")[1]
+            img_again = call(base + f"img/{tiff_idx}")[1]
+            check("the transcoded payload is what the cache is holding",
+                  img_again == img_before, f"{len(img_before)} vs {len(img_again)}")
+            Image.new("RGB", (1400, 1000), (10, 200, 40)).save(
+                os.path.join(tmp, "i_plate.tiff"), compression="tiff_lzw")
+            img_after = call(base + f"img/{tiff_idx}")[1]
             check("a re-exported file is not served from the /img cache",
                   img_after != img_before, f"{len(img_before)} -> {len(img_after)}")
+            Image.new("RGB", (1600, 900), (200, 20, 20)).save(wide, quality=85)
+            Image.new("RGB", (1600, 900), (20, 200, 20)).save(tall, quality=85)
             thumb_after = call(base + "thumb/1")[1]
             check("nor from the /thumb cache", thumb_after != first_bytes,
                   f"{len(first_bytes)} -> {len(thumb_after)}")

@@ -3,6 +3,48 @@
 Versions are dated; kehys is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.18 — 2026-12-13
+
+Second audit (`docs/AUDIT_0_17_2026-12-13.md`, Reviewer B, briefed to try to break the tests as
+well as read the code). It found the thing the first audit could not: my own 0.16 guard had a
+hole.
+
+**The check-then-act hole**
+- `dims_range()` compared the epoch outside the lock and wrote the cache inside it. Reviewer B
+  forced that interleaving and reproduced the original poisoning straight through my fix: 35 of
+  40 entries wrong. The comparison, the decision and the write now happen under **one** lock, and
+  `resort()` moves the list and the epoch together under the same lock.
+- `verify()` had no guard at all, in either half. A `/api/verify` answer that arrived after a
+  re-sort marked indices "verified" under an order it never saw. The server now refuses to write
+  unless the file at that index is still the file it measured; the client stamps its request with
+  `state.epoch` and discards a late answer.
+- "You came in here" followed the **index**, so after `s` the outline crowned a different file
+  (measured: `n150.png` became `n149.png`). The anchor is stored as a path and follows its file;
+  if the file is gone the outline is dropped rather than moved.
+
+**The overview's warming, corrected**
+- The prefetch duplicated the visible block at the top of a folder, and it competed with the
+  visible block for the server's two decode slots: measured 50 % cold-start overhead. It now
+  runs 700 ms after the block is drawn, asks for the block on screen zero times, and cancels
+  itself if you have moved on.
+- After a re-sort the warmed set described indices that now meant other files, so warming
+  silently stopped working. It is cleared with the re-sort.
+
+**Tests that are allowed to fail**
+- The probe's `Y` check never dispatched a Shift bit, so both branches produced the same
+  clipboard text. It sends `modifiers: 8` now and asserts the filename carries no slash and the
+  two copies differ. This was open from the first audit; it is closed.
+- `test_server.py` grew a TIFF fixture, because small JPEGs are served raw and never touch the
+  payload cache: the "a re-exported file is not served from the cache" assertion passed with
+  index keying and proved nothing. With the TIFF it fails on the old code and passes on this one.
+- `test_sortrace_server.py` now forces three interleavings deterministically (a `TriggerLock`
+  that fires the re-sort at the exact moment of the write) instead of racing a thread, and every
+  one of them fails when its guard is removed: epoch check outside the lock → 40 poisoned, verify
+  guard removed → the stale answer is cached, anchor reset → the outline moves.
+- `KEHYS_BIN=<path>` and `KEHYS_SRC=<path>` exist so any of these can be run against a copy.
+
+**Version** `VERSION` says 0.18. 0.17 shipped with it still reading 0.16.
+
 ## 0.17 — 2026-12-13
 
 **The overview now has a memory of its own**

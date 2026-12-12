@@ -159,8 +159,10 @@ blocks; it is not one scrollable wall of every picture.
 
 **Why.** A 2 532-image folder has 422 pages of pictures. A wall of 2 532 thumbnails answers
 "where am I" by replacing the thing you were looking at with a texture you cannot read, and it
-means 2 532 requests. Forty at a time is one screen, forty small requests (48 kB measured),
-and the arrows already mean "move in this direction", so the grid needs no new vocabulary.
+means 2 532 requests. Forty at a time is one screen of forty small requests (48 kB measured),
+plus the neighbouring blocks warmed quietly behind them once the visible one has landed (a cold
+visit at the top of a folder measures about 120 requests), and the arrows already mean "move in
+this direction", so the grid needs no new vocabulary.
 
 **Cost.** Getting to picture 2 000 of 2 532 takes about 50 grid screens instead of one scroll.
 The trade was made for the common case (a few dozen to a few hundred images) and accepted.
@@ -207,6 +209,13 @@ answer if the epoch moved (a re-sort or a grid jump) while it was in flight.
 **Why.** Dimensions are keyed by index, and a re-sort makes every index mean a different file.
 An answer that was asked for before the sort describes the old order: applied afterwards, a
 picture is fitted with another picture's aspect ratio until something re-measures it.
+
+**A check outside the lock is not a guard.** The first version compared the epoch, then took
+the lock and wrote the cache: an audit forced that interleaving and got the original poisoning
+back through the fix. Comparison, decision and write now happen under one lock, and `resort()`
+moves the list and the epoch together under the same lock. `verify()` uses the simpler rule,
+because it measures one file at a time: before writing index *i*, check that `files[i]` is still
+the path it measured.
 
 **How it was proved.** `scripts/probe_sortrace.js` asks the server for sizes immediately but
 hands the answer to the page two seconds later, then re-sorts mid-flight. With the guard the

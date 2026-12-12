@@ -1,8 +1,13 @@
-"""Server-side half of the re-sort race: an in-flight sizing pass must not poison the cache.
+"""Interleaving controls for the index-keyed caches.
 
-`probe_sortrace.js` proves the *page* discards a late answer. This proves the *server* does not
-store one: `dims_range()` measured paths under the old indices, and after a `resort()` those
-indices mean different files. Loaded in-process so the ordering can be forced deterministically.
+The first two tests force the exact moment an audit walked through, rather than hoping for it:
+
+  * a sizing pass whose re-sort lands between "the epoch was fine" and "write the cache"
+  * a verify pass whose re-sort lands between measuring the file and caching the result
+and the third covers the anchor: "you came in here" is a file, so it must follow the file.
+
+All three fail on a build where the guard sits outside the lock, or is absent.
+`KEHYS_SRC=<path>` points the file at a copy of the program.
 
     python3 scripts/test_sortrace_server.py
 """
@@ -17,15 +22,6 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.environ.get("KEHYS_SRC") or os.path.join(ROOT, "kehys")   # KEHYS_SRC: negative control
 
-
-def load_module():
-    loader = importlib.machinery.SourceFileLoader("kehys_mod", SRC)
-    spec = importlib.util.spec_from_loader("kehys_mod", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
-    return mod
-
-
 fails = []
 
 
@@ -35,71 +31,120 @@ def check(label, ok, detail=""):
         fails.append(label)
 
 
-def main():
+def load_module():
+    loader = importlib.machinery.SourceFileLoader("kehys_mod", SRC)
+    spec = importlib.util.spec_from_loader("kehys_mod", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+class Opts:
+    per_page = 6
+    min_fill = 0.85
+    recursive = False
+    sort = "name"
+    idle = 0
+    shrink = 0
+    opener = ""
+    files_only = True
+
+
+def make_state(mod, root, count=40):
     from PIL import Image
+    imgs = os.path.join(root, "imgs")
+    os.makedirs(imgs, exist_ok=True)
+    for i in range(count):
+        w, h = 40 + (count - i) * 10, 30      # name order opposite to size order
+        Image.new("RGB", (w, h), (i * 5, 40, 90)).save(os.path.join(imgs, f"f{i:02d}.png"))
+    os.environ["XDG_CACHE_HOME"] = os.path.join(root, "cache")
+    os.environ["XDG_CONFIG_HOME"] = os.path.join(root, "config")
+    files = [os.path.join(imgs, f) for f in sorted(os.listdir(imgs))]
+    return mod.State(files, Opts())
+
+
+class TriggerLock:
+    """The real lock, except that the first time it is entered after `arm()` it runs
+    `action()` before acquiring. That is the sub-millisecond window in question."""
+
+    def __init__(self, real):
+        self.real = real
+        self.action = None
+        self.armed = False
+        self.fired = False
+
+    def arm(self, action):
+        self.action = action
+        self.armed = True
+
+    def __enter__(self):
+        if self.armed and not self.fired:
+            self.fired = True
+            self.action()
+        self.real.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.real.release()
+        return False
+
+
+def main():
     mod = load_module()
-    tmp = tempfile.mkdtemp(prefix="kehys-sortrace-")
-    # names sort one way, sizes the other, so a re-sort really re-indexes
-    for i in range(40):
-        w, h = 40 + i * 10, 30
-        Image.new("RGB", (w, h), (i * 5, 40, 90)).save(
-            os.path.join(tmp, f"f{i:02d}.png"))
-    files = [os.path.join(tmp, f) for f in sorted(os.listdir(tmp))]
 
-    class Opts:
-        per_page = 6
-        min_fill = 0.85
-        recursive = False
-        sort = "name"
-        idle = 0
-        shrink = 0
-        opener = ""
-        files_only = True
-
-    os.environ["XDG_CACHE_HOME"] = os.path.join(tmp, "cache")
-    os.environ["XDG_CONFIG_HOME"] = os.path.join(tmp, "config")
-    state = mod.State(files, Opts())
-
-    # Make the measurement pass slow enough to interrupt, without touching the real code path.
+    # ------------------------------------------------ the sizing pass, exactly -----
+    root = tempfile.mkdtemp(prefix="kehys-interleave-size-")
+    state = make_state(mod, root)
+    lock = TriggerLock(state._lock)
+    state._lock = lock
     real_map = state.pool.map
 
     def slow_map(fn, iterable):
         items = list(iterable)
-        time.sleep(0.4)
-        return real_map(fn, items)
+        result = real_map(fn, items)
+        lock.arm(lambda: state.resort("size"))     # re-sort just before the cache write
+        return result
 
     state.pool.map = slow_map
-
-    results = {}
-
-    def pass_one():
-        results["dims"] = state.dims_range(0, len(files))
-
-    thread = threading.Thread(target=pass_one)
-    thread.start()
-    time.sleep(0.1)                      # the pass has captured the old paths by now
-    state.resort("size")
-    thread.join()
-
-    truth = []
-    for path in state.files:
-        w, h = mod.dimensions(path)
-        truth.append([w, h])
-    served = state.dims_range(0, len(files))
-    wrong = sum(1 for a, b in zip(truth, served) if a[0] and b[0] and a != b)
-    check("a sizing pass that spans a re-sort reports nothing for the old order",
-          wrong == 0, f"{wrong} of {len(truth)} wrong")
+    served = state.dims_range(0, len(state.files))
+    served_any = sum(1 for d in served if d[0])
+    check("a re-sort between the epoch check and the write poisons nothing",
+          served_any == 0, f"{served_any} numbers served for the old order")
 
     state.pool.map = real_map
-    clean = state.dims_range(0, len(files))
-    wrong2 = sum(1 for a, b in zip(truth, clean) if a != b)
-    check("the next pass fills them correctly", wrong2 == 0, f"{wrong2} wrong")
-    check("and the cache is not holding the old order",
-          all(state._dims.get(i, (0, 0))[0] in (0, truth[i][0]) for i in range(len(truth))),
-          "a stale entry survived")
+    fresh = state.dims_range(0, len(state.files))
+    truth = [[mod.dimensions(p)[0], mod.dimensions(p)[1]] for p in state.files]
+    wrong = sum(1 for a, b in zip(fresh, truth) if a != b)
+    check("and the next pass fills them correctly", wrong == 0, f"{wrong} wrong")
+
+    # ------------------------------------------------ the verify pass, exactly -----
+    root = tempfile.mkdtemp(prefix="kehys-interleave-verify-")
+    state2 = make_state(mod, root, count=8)
+    lock2 = TriggerLock(state2._lock)
+    state2._lock = lock2
+    state2._dims[0] = (1, 1, 12345)                # stale stamp, so verify() re-measures
+    lock2.arm(lambda: state2.resort("size"))       # re-sort just before the cache write
+    state2.verify([0])
+    # resort() cleared the cache; a guarded write leaves index 0 empty, an unguarded one
+    # fills it with the dimensions of the file that used to be there
+    stored = state2._dims.get(0)
+    check("a verify answer about the old order is not cached", stored is None, f"cached {stored}")
+
+    # ------------------------------------------------------------- the anchor -----
+    root = tempfile.mkdtemp(prefix="kehys-anchor-")
+    state3 = make_state(mod, root, count=12)
+    wanted = state3.files[5]
+    state3.start_index = 5
+    state3.start_anchor = True
+    state3.anchor_path = wanted
+    state3.resort("size")
+    check("the anchor follows its file across a re-sort",
+          state3.files[state3.start_index] == wanted,
+          f"{state3.files[state3.start_index]} vs {wanted}")
+    check("and it is still an anchor", state3.start_anchor is True, state3.start_anchor)
 
     print("")
-    print(f"{len(fails)} FAILED" if fails else "SORT RACE (SERVER) PASSED")
+    print(f"{len(fails)} FAILED" if fails else "INTERLEAVE CONTROLS PASSED")
     return 1 if fails else 0
 
 

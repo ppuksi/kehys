@@ -55,12 +55,12 @@ const first = JSON.parse(await snap());
 check("the first block starts at 0 and holds 40", first.start === 0 && first.cells === 40,
       JSON.stringify(first));
 
-// The next screenful is warmed in the background while this one is on screen.
-await sleep(1500);
+// The next screenful is warmed in the background, after the visible one has had its turn.
+await sleep(2500);
 const warmedAhead = await ev("Array.from(thumbWarmed).filter((i) => i >= 40).length");
 check("the next block is warmed in the background", warmedAhead >= 10, warmedAhead);
 const warmedHere = await ev("Array.from(thumbWarmed).filter((i) => i < 40).length");
-check("and so is the block you came from", warmedHere >= 10, warmedHere);
+check("and the block on screen is not asked for twice", warmedHere === 0, warmedHere);
 
 for (let i = 0; i < 39; i++) await key("ArrowRight", "ArrowRight", 39);
 await sleep(300);
@@ -74,6 +74,11 @@ const crossed = JSON.parse(await snap());
 check("one step past it moves to the next block", crossed.start === 40 && crossed.sel === 40,
       JSON.stringify(crossed));
 check("the drawn cells follow the block", crossed.cells === 40, JSON.stringify(crossed));
+// Having left the first block, it becomes a neighbour and gets warmed; coming back would
+// make it visible again and cancel that (which is why this is checked before the step back).
+await sleep(2500);
+const warmedBehind = await ev("Array.from(thumbWarmed).filter((i) => i < 40).length");
+check("the block behind you is warmed once you leave it", warmedBehind >= 10, warmedBehind);
 
 await key("ArrowLeft", "ArrowLeft", 37);         // back over the boundary
 await sleep(500);

@@ -32,9 +32,10 @@ const evaluate = async (expr, awaitPromise = true) => {
   if (r.exceptionDetails) return "ERR " + JSON.stringify(r.exceptionDetails).slice(0, 250);
   return r.result.value;
 };
-const key = async (k, code, vk) => {
+const key = async (k, code, vk, modifiers = 0) => {
   for (const type of ["rawKeyDown", "keyUp"])
-    await send("Input.dispatchKeyEvent", { type, key: k, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+    await send("Input.dispatchKeyEvent",
+      { type, key: k, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers });
   await sleep(500);
 };
 
@@ -413,11 +414,14 @@ await sleep(900);
 const copiedPath = await evaluate("navigator.clipboard.readText()").catch(() => "");
 check("y copies the path of the current image",
       typeof copiedPath === "string" && copiedPath.includes("photoset"), copiedPath);
-await key("Y", "KeyY", 89);
+await key("Y", "KeyY", 89, 8);         // 8 = Shift; without it both branches copy the same thing
 await sleep(900);
 const copiedName = await evaluate("navigator.clipboard.readText()").catch(() => "");
 check("Y copies the filename instead",
       typeof copiedName === "string" && copiedName.endsWith(".png"), copiedName);
+check("and it is a bare filename, not a path",
+      typeof copiedName === "string" && !copiedName.includes("/"), copiedName);
+check("the two copies really differ", copiedName !== copiedPath, `${copiedName} vs ${copiedPath}`);
 
 /* ------------------------------------------------------- sort (s) -------- */
 
