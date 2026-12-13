@@ -634,7 +634,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.22"
+VERSION = "0.23"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -1550,6 +1550,7 @@ const state = {
   gen: 0,                       // the folder's generation, from /ping and /api/list
   metaCache: new Map(),
   verified: new Set(),
+  imgEpoch: 1,                  // bumping it changes every image URL, see imgUrl()
   grid: false, gridStart: 0, gridSel: 0,     // the "g" overview
   sortBy: "name", help: false,
   epoch: 0,                      // bumped whenever the indices change meaning (sort, jump)
@@ -1763,7 +1764,7 @@ function renderGrid() {
   const parts = [];
   for (let i = state.gridStart; i < end; i++) {
     parts.push(`<div class="gcell${i === state.gridSel ? " sel" : ""}" data-i="${i}">` +
-               `<img loading="lazy" src="/thumb/${i}" alt=""><span>${i + 1}</span></div>`);
+               `<img loading="lazy" src="${imgUrl("thumb", i)}" alt=""><span>${i + 1}</span></div>`);
   }
   grid.innerHTML = parts.join("");
   for (const cell of grid.querySelectorAll(".gcell")) {
@@ -1802,7 +1803,7 @@ function prefetchThumbs(from) {
       const idx = queue.shift();
       thumbWarmed.add(idx);
       active++;
-      fetch("/thumb/" + idx, { cache: "force-cache" })
+      fetch(imgUrl("thumb", idx), { cache: "force-cache" })
         .then((r) => r.arrayBuffer())
         .catch(() => thumbWarmed.delete(idx))
         .finally(() => { active--; pump(); });
@@ -1900,6 +1901,7 @@ async function refreshManifest() {
   state.metaCache.clear();
   state.verified.clear();
   thumbWarmed.clear();
+  state.imgEpoch++;                  // every index may now mean another file
   const found = state.names.indexOf(anchorName);
   const target = found >= 0 ? found : Math.min(anchorIdx, Math.max(0, state.total - 1));
   await jumpTo(target);
@@ -1984,6 +1986,7 @@ async function cycleSort() {
   }
   state.sortBy = next;
   state.epoch++;
+  state.imgEpoch++;                     // a sorted list means every index is another file
   thumbWarmed.clear();                  // those indices mean other files now
   let m;
   try {
@@ -2149,6 +2152,16 @@ function reflow(anchorIdx) {
   render();
 }
 
+function imgUrl(kind, idx) {
+  /* An image URL is an index, and an index is not a file: when a picture is deleted or a
+     re-export lands, the same URL starts meaning a different picture. The browser keeps the
+     bytes it already has for a URL inside the document, so the page went on drawing the old
+     pictures while the indices under them had moved, and a click opened the file the index
+     now meant rather than the one on screen. The epoch makes the URL name the file's
+     identity, so a refresh is a different URL and the bytes are fetched again. */
+  return `/${kind}/${idx}?e=${state.imgEpoch}`;
+}
+
 function render() {
   stage.innerHTML = "";
   clearTimeout(hoverTimer);      // a timer armed on the old page must not fire here
@@ -2182,7 +2195,7 @@ function render() {
       shownIdxs.push(c.idx);
       const img = document.createElement("img");
       img.decoding = "async";
-      img.src = "/img/" + c.idx;
+      img.src = imgUrl("img", c.idx);
       el.appendChild(img);
       const box = document.createElement("div");
       box.className = "meta";
@@ -2213,7 +2226,7 @@ function render() {
   // warm the next page so paging never feels like loading
   const next = state.pages[state.page + 1];
   if (next) for (const row of next.lay.cellRows) {
-    for (const c of row.cells) { const p = new Image(); p.src = "/img/" + c.idx; }
+    for (const c of row.cells) { const p = new Image(); p.src = imgUrl("img", c.idx); }
   }
   if (metaAll) {                        // keep the panels up across a page turn
     Promise.all(cellsOnPage().map(fillMeta)).then(() => {
@@ -2255,6 +2268,7 @@ function verifyVisible(idxs) {
           repaired++;
         }
         if (repaired) {
+          state.imgEpoch++;               // the file behind these indices changed
           const anchor = state.pages[state.page] ? state.pages[state.page].start : state.startIdx;
           reflow(anchor);
         }

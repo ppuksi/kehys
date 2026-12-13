@@ -320,3 +320,24 @@ old indices are discarded rather than written under the new ones.
 stops being free, at which point the poll belongs on a slower cadence or wants inotify. A file
 being written *while* it is listed can be measured at 0×0 for a moment; the size-stamp check
 re-measures it on the next look, which is the mechanism that already handles re-exported files.
+
+## 18. An image URL names a file, not just an index
+
+**Decision.** `/img/N` and `/thumb/N` are asked for with an epoch in the query (`?e=…`), and the
+epoch moves whenever indices change meaning: a folder refresh, a re-sort, or a re-export that the
+verify pass repairs.
+
+**Why.** A URL is a cache key, and the browser keeps the bytes it already has for a URL for as
+long as the document lives. The URL carried only the index, so when the list shifted under it the
+page went on drawing the old bitmaps: after deleting `03.jpg` from a six-picture page, three cells
+claimed 04, 05 and 06 while drawing 03, 04 and 05, and a click opened the file the index now meant
+rather than the one on screen. The server was already right: `/img` revalidates, and its ETag is a
+hash of the bytes. The stale copy was the browser's own.
+
+**Cost.** A refresh refetches the pictures on screen and the prefetched neighbours, which are
+local files coming out of the server's payload cache; the epoch is one integer, and the grid's
+thumbnail warming uses the same URL so it warms the entry the grid will then ask for.
+
+**Would change it if**: URLs could name the file directly (a path-safe id), at which point the
+epoch would be unnecessary. The test is `scripts/probe_clickstable.js`: with the epoch removed,
+the same build fails three of its five checks.

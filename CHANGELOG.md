@@ -28,6 +28,27 @@ Semantic-ish: `0.x` while the page rule can still change.
   answers with it, an added file bumps it and gets real dimensions at its new index, and a junk
   file plus a deletion count as one change with the list back where it started.
 
+## 0.23 — 2026-12-13
+
+**Fixed**
+- Delete a picture in your image viewer, come back, click another one: you got a different picture
+  than the one on screen. The page was drawing the bitmaps of the old list while the indices under
+  them had moved, because an image URL was an index and the browser reuses the bytes it already
+  has for a URL inside the document. Every image and thumbnail URL now carries an epoch that
+  changes whenever indices change meaning (a folder refresh, a re-sort, a verified re-export), so
+  a shifted index is a different URL and is fetched again. Measured before the fix: after deleting
+  `03.jpg` from a six-picture page, three cells claimed 04, 05, 06 and drew 03, 04, 05, and the
+  last cell opened 06 while showing 05.
+- The same trap on `s`: a re-sort left the previous order's pictures on screen under the new
+  indices, so the folder looked as if it had sorted its labels and nothing else
+  (`docs/DECISIONS.md` §18).
+
+**Tests**
+- `scripts/probe_clickstable.js`: six solid colours, one deleted from outside, then the pixel
+  under each cell is compared with the file that cell claims, and the last cell is clicked to see
+  which file actually opens. The fixed build passes all five checks; the same build with the epoch
+  removed fails three, which is the old behaviour, so the probe is not agreeing with itself.
+
 ## 0.21 — 2026-12-13
 
 **Fixed**
