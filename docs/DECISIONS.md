@@ -359,3 +359,23 @@ the three states it suspended instead of only whether the panels were on.
 **Would change it if**: the off state should also survive a restart, which would make it a saved
 setting rather than a session mode; it is deliberately not saved, because a viewer that comes back
 with no metadata and no obvious reason looks broken.
+
+## 20. A refresh that changes nothing on screen touches nothing
+
+**Decision.** When the folder changes, the page on screen is compared with itself first. If the
+same pictures are still at the same positions, the DOM is left alone: no rebuild, no new image
+URLs, no info line. The plan is marked stale so the next page move re-plans, and only then is the
+hint still shown, because something did happen on disk.
+
+**Why.** A render landing at the end of a folder is the common case, and rebuilding for it threw
+away the bitmaps under the reader's eyes, refetched each one under a bumped URL, and flashed the
+corner info line, every few seconds while a batch ran. Nothing about the picture on screen had
+changed, so all of that was self-inflicted noise. When a rebuild is unavoidable, the info line is
+now suppressed as well: it belongs to page turns the reader asked for.
+
+**Cost.** The plan can be briefly stale, so `go()` re-plans before it moves, and anything that
+changes the list still takes the old path. The `untouched` test is a name-for-name comparison of
+the visible page, which is a handful of strings.
+
+**Would change it if**: insertions in the middle of the folder became common, at which point the
+untouched test rarely fires and the plan would want patching in place instead of being redone.

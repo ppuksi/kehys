@@ -634,7 +634,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.24"
+VERSION = "0.25"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -1556,6 +1556,9 @@ const state = {
   epoch: 0,                      // bumped whenever the indices change meaning (sort, jump)
   jumping: false,                // a window move is in flight (Home/End)
 };
+
+let quietPage = false;      // a render the reader did not ask for: no hud flash
+let planStale = false;      // the list moved but the page on screen did not
 const CHUNK = 64;             // dimensions fetched per request
 const SWEEP_MAX = 4096;       // keep sizing the folder this far ahead of the page
 const inflight = new Set();
@@ -1899,6 +1902,8 @@ async function refreshManifest() {
   const pg = state.pages[state.page];
   const anchorIdx = pg ? pg.start : state.startIdx;
   const anchorName = state.names[anchorIdx];
+  const shownBefore = pg ? pg.lay.cellRows.flatMap((row) => row.cells.map((c) => state.names[c.idx]))
+                         : [];
   const wasTotal = state.total;
   const wasGrid = state.grid;
   let m;
@@ -1916,12 +1921,37 @@ async function refreshManifest() {
   state.metaCache.clear();
   state.verified.clear();
   thumbWarmed.clear();
-  state.imgEpoch++;                  // every index may now mean another file
   const found = state.names.indexOf(anchorName);
-  const target = found >= 0 ? found : Math.min(anchorIdx, Math.max(0, state.total - 1));
-  await jumpTo(target);
-  if (wasGrid) openGrid();
   const delta = state.total - wasTotal;
+
+  /* A picture landing at the end of the folder leaves this page exactly as it was. Rebuilding
+     it anyway tore the page down and flashed the hud for something the reader did not do, on
+     every single render that arrived. If nothing on screen changed, nothing is touched: the
+     plan is marked stale so the next move re-plans, and the hud line, if it is up, gets the
+     new count without a repaint. */
+  const shownNow = found === anchorIdx && shownBefore.length
+    ? shownBefore.map((_, k) => state.names[anchorIdx + k]) : null;
+  const untouched = shownNow && shownNow.every((name, k) => name === shownBefore[k]);
+  if (untouched) {
+    planStale = true;
+    if (hud.classList.contains("on")) hud.innerHTML = hudHtml(pg);
+    bar.style.width = (((pg.start + pg.n) / state.total) * 100).toFixed(2) + "%";
+    showHint(delta > 0 ? `${delta} new on disk`
+                       : delta < 0 ? `${-delta} gone from disk`
+                                   : "the folder changed", 2200);
+    if (wasGrid) renderGrid();
+    return;
+  }
+
+  state.imgEpoch++;                  // every index may now mean another file
+  const target = found >= 0 ? found : Math.min(anchorIdx, Math.max(0, state.total - 1));
+  quietPage = true;                  // the reader did not ask for this page turn
+  try {
+    await jumpTo(target);
+    if (wasGrid) openGrid();
+  } finally {
+    quietPage = false;
+  }
   showHint(delta > 0 ? `${delta} new on disk`
                      : delta < 0 ? `${-delta} gone from disk`
                                  : "the folder changed", 2200);
@@ -2148,7 +2178,20 @@ function prefetch() {
   if (ahead < SWEEP_MAX) ensureRange(state.hi, CHUNK);
 }
 
+function hudHtml(pg) {
+  const shown = pg.n, total = state.total;
+  const first = state.names[pg.start];
+  const pageLabel = state.hi >= state.total
+    ? `<b>${state.page + 1}</b>/${state.pages.length}`
+    : `<b>${state.page + 1}</b>/…`;
+  return `<b>${shown}</b> ${shown === 1 ? "image" : "images"} &nbsp;·&nbsp; ` +
+    `<b>${pg.start + 1}–${pg.start + shown}</b> / ${total} &nbsp;·&nbsp; ` +
+    `${Math.round(pg.lay.fill * 100)}% of screen (fit &ge;${Math.round(state.minFill * 100)}%) &nbsp;·&nbsp; ` +
+    `${pageLabel} &nbsp;·&nbsp; ${escapeHtml(first)}`;
+}
+
 function reflow(anchorIdx) {
+  planStale = false;
   measure();
   const from = state.lo;
   // The anchor must come from the OLD plan. Replacing state.pages first and then
@@ -2227,15 +2270,7 @@ function render() {
   stage.appendChild(block);
 
   const shown = pg.n, total = state.total;
-  const first = state.names[pg.start];
-  const pageLabel = state.hi >= state.total
-    ? `<b>${state.page + 1}</b>/${state.pages.length}`
-    : `<b>${state.page + 1}</b>/…`;
-  hud.innerHTML =
-    `<b>${shown}</b> ${shown === 1 ? "image" : "images"} &nbsp;·&nbsp; ` +
-    `<b>${pg.start + 1}–${pg.start + shown}</b> / ${total} &nbsp;·&nbsp; ` +
-    `${Math.round(pg.lay.fill * 100)}% of screen (fit &ge;${Math.round(state.minFill * 100)}%) &nbsp;·&nbsp; ` +
-    `${pageLabel} &nbsp;·&nbsp; ${escapeHtml(first)}`;
+  hud.innerHTML = hudHtml(pg);
   bar.style.width = (((pg.start + shown) / total) * 100).toFixed(2) + "%";
 
   // warm the next page so paging never feels like loading
@@ -2252,7 +2287,7 @@ function render() {
     });
   }
   verifyVisible(shownIdxs);
-  flash();
+  if (!quietPage) flash();
 }
 
 /* Images get re-exported over themselves. One stat per displayed file is enough
@@ -2297,6 +2332,15 @@ function escapeHtml(s) {
 }
 
 function go(delta) {
+  if (planStale) {                     // the folder moved since this plan was made
+    planStale = false;
+    quietPage = true;
+    try {
+      reflow(state.pages[state.page] ? state.pages[state.page].start : state.startIdx);
+    } finally {
+      quietPage = false;
+    }
+  }
   const target = state.page + delta;
   if (target >= 0 && target < state.pages.length) {
     state.page = target;

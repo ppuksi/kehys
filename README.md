@@ -276,6 +276,7 @@ node scripts/probe_speed.js 9333 "http://127.0.0.1:PORT/?noclose"       # time t
 node scripts/probe_refresh.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # files landing on disk
 node scripts/probe_clickstable.js 9333 "http://127.0.0.1:PORT/?noclose" DIR LOG SHOT   # clicks match pixels
 node scripts/probe_metahold.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # the m pin survives moving
+node scripts/probe_flashless.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # a landing render does not twitch
 
 python3 scripts/mktest.py [dir]          # 9 known shapes
 python3 scripts/mktest.py [dir] --many 300   # the 300-image folder the grid probes want

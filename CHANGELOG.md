@@ -28,6 +28,26 @@ Semantic-ish: `0.x` while the page rule can still change.
   answers with it, an added file bumps it and gets real dimensions at its new index, and a junk
   file plus a deletion count as one change with the list back where it started.
 
+## 0.25 — 2026-12-13
+
+**Fixed**
+- Every picture that landed in the folder made the window twitch. The refresh re-read the list and
+  then rebuilt the page unconditionally, which threw away the pictures on screen, refetched every
+  image under a new URL, and flashed the info line in the corner, all for a file that had sorted to
+  the end and changed nothing the reader could see. Now the refresh compares the page on screen
+  with itself: if the same pictures are still at the same positions, nothing is touched. The plan
+  is marked stale instead, so the next page move re-plans, the progress bar and the info line (if
+  it happens to be up) get the new count without a repaint, and the hint still says what arrived.
+- When the page does have to be rebuilt, the info line no longer flashes: it is shown for a page
+  turn the reader asked for, not for one a render on disk caused.
+
+**Tests**
+- `scripts/probe_flashless.js` marks the cells on screen, drops a file into the folder, then
+  watches the info line for eight seconds while the refresh lands. It measures four things: the
+  list moved, the page was not torn down, the info line never appeared, and the image URLs were
+  left alone, then that the new picture is still reachable with `End`. The control build, which
+  rebuilds and flashes like before, fails three of seven.
+
 ## 0.24 — 2026-12-13
 
 **Fixed**
