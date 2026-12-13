@@ -634,7 +634,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.21"
+VERSION = "0.22"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -732,6 +732,11 @@ class State:
     def __init__(self, files: list[str], opts):
         self.files = files
         self.opts = opts
+        # what to re-scan if the folder changes under us: the arguments, not the result
+        self.source_paths = [to_path(p) for p in (getattr(opts, "paths", None) or [])]
+        self.recursive = bool(getattr(opts, "recursive", False))
+        self.generation = 1                    # bumped when the file list actually differs
+        self._stamps = self._dir_stamps()
         # the folder's order belongs to the server, not to the page: a reload must not
         # claim "name" while the files are still sorted by mtime
         self.sort_mode = getattr(opts, "sort", "name") or "name"
@@ -1080,6 +1085,7 @@ class State:
             "title": self.title,
             "files": [os.path.basename(f) for f in self.files],
             "total": len(self.files),
+            "gen": self.generation,
             "maxPerPage": self.opts.per_page,
             "minFill": self.opts.min_fill,
             "startIndex": self.start_index,
@@ -1088,6 +1094,60 @@ class State:
             "sort": self.sort_mode,
             "settings": self.settings_payload(),
         }
+
+    def _dir_stamps(self) -> dict[str, int]:
+        """The mtime of every directory a new picture could land in.
+
+        A directory's mtime moves when an entry is added, removed or renamed, so this is the
+        whole question answered for one stat per directory. Recursive folders need their
+        subdirectories too, or a file landing two levels down would go unnoticed.
+        """
+        stamps: dict[str, int] = {}
+        for path in self.source_paths:
+            try:
+                stamps[path] = os.stat(path).st_mtime_ns
+            except OSError:
+                continue
+            if not self.recursive or not os.path.isdir(path):
+                continue
+            for here, subdirs, _names in os.walk(path):
+                subdirs[:] = [d for d in subdirs if not d.startswith(".")]
+                for sub in subdirs:
+                    full = os.path.join(here, sub)
+                    try:
+                        stamps[full] = os.stat(full).st_mtime_ns
+                    except OSError:
+                        pass
+        return stamps
+
+    def poll_folder(self) -> bool:
+        """Re-read the folder if anything was added, removed or renamed. True if the list moved.
+
+        Called from /ping (which the page already sends every four seconds) and from
+        /api/list, so there is no new timer anywhere: the idle keepalive carries it. Nothing
+        is rebuilt unless a stamp moved, and the indices are left alone unless the names
+        actually differ, because every cache in here is keyed by index.
+        """
+        stamps = self._dir_stamps()
+        if stamps == self._stamps:
+            return False
+        self._stamps = stamps
+        if not self.source_paths:
+            return False
+        try:
+            files, _skipped = collect(self.source_paths, self.recursive, self.sort_mode)
+        except OSError:
+            return False
+        with self._lock:
+            if files == self.files:
+                return False
+            self.files = files
+            self.dims_epoch += 1               # in-flight measurements belong to old indices
+            self.generation += 1
+            self._dims.clear()
+            self._meta.clear()
+            self._prompts.clear()
+        return True
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1126,6 +1186,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             return self._send(200, PAGE.encode(), "text/html; charset=utf-8")
         if path == "/api/list":
+            self.state.poll_folder()          # a manual reload must be as fresh as the pings
             body = json.dumps(self.state.manifest()).encode()
             return self._send(200, body, "application/json")
         if path == "/api/dims":
@@ -1172,7 +1233,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"fixed": fixed}).encode(),
                               "application/json")
         if path == "/ping":
-            return self._send(200, b"ok", "text/plain")
+            # the page's keepalive doubles as the "is the folder still the same?" question
+            self.state.poll_folder()
+            return self._send(200, json.dumps({"gen": self.state.generation}).encode(),
+                              "application/json")
         if path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
         if path.startswith("/thumb/"):
@@ -1483,6 +1547,7 @@ const state = {
   metaScale: 1,                 // set from the saved settings on load
   hudMode: "auto",              // auto | always | never, cycled with "h"
   token: "",                    // required for the mutating routes
+  gen: 0,                       // the folder's generation, from /ping and /api/list
   metaCache: new Map(),
   verified: new Set(),
   grid: false, gridStart: 0, gridSel: 0,     // the "g" overview
@@ -1805,6 +1870,44 @@ async function jumpTo(idx) {
     await ensureRange(0, 24);
   }
   reflow(idx);
+}
+
+/** Pictures landed or left: re-read the list and keep the reader where they were.
+
+    The anchor is the file at the top of the current page, not the page number. New pictures
+    usually sort into the middle or the end, so keeping the page number would silently swap
+    the pictures under it; keeping the file keeps the reader looking at the same thing. If
+    that file is gone, the nearest index stands in.
+*/
+async function refreshManifest() {
+  const pg = state.pages[state.page];
+  const anchorIdx = pg ? pg.start : state.startIdx;
+  const anchorName = state.names[anchorIdx];
+  const wasTotal = state.total;
+  const wasGrid = state.grid;
+  let m;
+  try {
+    const r = await fetch("/api/list");
+    if (!r.ok) return;
+    m = await r.json();
+  } catch (e) {
+    return;                        // the folder will still be there in four seconds
+  }
+  if (m.gen === state.gen) return; // another refresh already caught up
+  state.gen = m.gen;
+  state.names = m.files;
+  state.total = m.total || m.files.length;
+  state.metaCache.clear();
+  state.verified.clear();
+  thumbWarmed.clear();
+  const found = state.names.indexOf(anchorName);
+  const target = found >= 0 ? found : Math.min(anchorIdx, Math.max(0, state.total - 1));
+  await jumpTo(target);
+  if (wasGrid) openGrid();
+  const delta = state.total - wasTotal;
+  showHint(delta > 0 ? `${delta} new on disk`
+                     : delta < 0 ? `${-delta} gone from disk`
+                                 : "the folder changed", 2200);
 }
 
 /* ---------------------------------------------------------------- help -- */
@@ -2371,8 +2474,13 @@ window.addEventListener("resize", () => {
   resizeTimer = setTimeout(() => reflow(), 90);
 });
 
-/* heartbeat keeps the local server alive only as long as this window is */
-setInterval(() => { fetch("/ping").catch(() => {}); }, 4000);
+/* heartbeat keeps the local server alive only as long as this window is, and the answer
+   carries the folder's generation: new pictures on disk arrive on this, not on a new timer */
+setInterval(() => {
+  fetch("/ping").then((r) => r.json()).then((m) => {
+    if (m && m.gen && state.gen && m.gen !== state.gen) refreshManifest();
+  }).catch(() => {});
+}, 4000);
 if (!location.search.includes("noclose")) {
   window.addEventListener("pagehide", () => {
     try { navigator.sendBeacon("/close?t=" + encodeURIComponent(state.token)); } catch (e) {}
@@ -2382,6 +2490,7 @@ if (!location.search.includes("noclose")) {
 fetch("/api/list").then((r) => r.json()).then(async (m) => {
   state.names = m.files;
   state.total = m.total || m.files.length;
+  state.gen = m.gen || 0;
   state.dims = new Array(state.total).fill(null);
   state.maxPer = m.maxPerPage || 6;
   state.minFill = m.minFill ?? 0.85;

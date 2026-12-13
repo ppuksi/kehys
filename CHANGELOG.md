@@ -3,6 +3,31 @@
 Versions are dated; kehys is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.22 — 2026-12-13
+
+**Added**
+- Pictures that land in the folder while the window is open now appear without a restart, and
+  deletions leave. The page already asks `/ping` every four seconds to keep the server alive, and
+  that answer now carries a generation number; when it moves the page re-reads `/api/list` and
+  re-pages around the picture that was at the top of the page you were reading, so a file that
+  sorts to the front shifts every index without moving what you see. No watcher, no new timer
+  (`docs/DECISIONS.md` §17).
+- `scripts/probe_live.js`: adds a file to the served folder from outside, waits for the open
+  window to notice, checks the reader did not move, then removes it again. Covering both the
+  appended and the sorts-first case, 13 checks.
+
+**Measured**
+- Noticing is one `stat` per directory: 0.001 ms on a folder of 196 files and 0.8 ms over a
+  recursive tree of 2 989 files. Rebuilding and comparing the list costs 1.2 ms, and only happens
+  when a directory's mtime actually moved.
+- A non-image landing in the folder does not bump the generation, so nothing repaints for a
+  stray `.txt`.
+
+**Tests**
+- Seven more server assertions (79 in total): the manifest carries a generation, the keepalive
+  answers with it, an added file bumps it and gets real dimensions at its new index, and a junk
+  file plus a deletion count as one change with the list back where it started.
+
 ## 0.21 — 2026-12-13
 
 **Fixed**

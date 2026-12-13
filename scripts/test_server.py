@@ -472,6 +472,44 @@ def main() -> int:
                 code = exc.code
             check("foreign Host cannot read the API", code == 403, code)
 
+            # Pictures that land while the window is open: the keepalive the page already
+            # sends carries a generation, so the folder is re-read without a restart.
+            status, body = call(base + "api/list")
+            start_total = json.loads(body).get("total")
+            start_gen = json.loads(body).get("gen")
+            check("the manifest carries a generation", isinstance(start_gen, int) and start_gen >= 1,
+                  start_gen)
+            status, body = call(base + "ping")
+            ping = json.loads(body) if status == 200 else {}
+            check("the keepalive answers with the generation", ping.get("gen") == start_gen, ping)
+
+            added = os.path.join(tmp, "z_added.jpg")
+            Image.new("RGB", (640, 480), (12, 34, 56)).save(added, quality=85)
+            status, body = call(base + "ping")
+            check("a picture added on disk bumps the generation",
+                  json.loads(body).get("gen") == start_gen + 1, json.loads(body))
+            status, body = call(base + "api/list")
+            listed = json.loads(body)
+            check("and the list has it",
+                  listed.get("total") == start_total + 1
+                  and listed.get("files", [])[-1] == "z_added.jpg", listed.get("total"))
+            status, body = call(base + f"api/dims?s={start_total}&n=1")
+            dims = (json.loads(body).get("dims") if status == 200 else []) or []
+            check("the new index measures, instead of keeping a stale shape",
+                  dims == [[640, 480]], dims)
+
+            # A junk file changes the folder's mtime but not the list: no churn, no repaint.
+            with open(os.path.join(tmp, "z_notes.txt"), "w", encoding="utf-8") as fh:
+                fh.write("not a picture\n")
+            os.unlink(added)
+            status, body = call(base + "ping")
+            check("a non-image and a deletion are one change, not two",
+                  json.loads(body).get("gen") == start_gen + 2, json.loads(body))
+            status, body = call(base + "api/list")
+            check("and the list is back where it started",
+                  json.loads(body).get("total") == start_total, json.loads(body).get("total"))
+            os.unlink(os.path.join(tmp, "z_notes.txt"))
+
             status, _ = call(base + "quit")
             check("GET /quit is gone", status == 404, status)
             status, _ = call(base + "open/0")

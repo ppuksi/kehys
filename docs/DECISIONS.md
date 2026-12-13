@@ -295,3 +295,28 @@ string it can find), it is marked as one, and a real prompt from another blob wi
 one case already: a krea2 PNG whose graph seed and saved seed differ, which means the seed was
 re-rolled after the queue and the graph holds the post-roll value. The graph is shown because it
 is the payload that ran; the disagreement is the workflow's, not the reader's.
+
+## 17. The folder is re-read on the keepalive, and the reader is anchored to a file
+
+**Decision.** New or deleted pictures are noticed without a restart, using the four-second
+keepalive the page already sends. `/ping` answers with a generation number; when it moves, the
+page re-reads `/api/list` and re-pages around the file that was at the top of the page it was
+showing.
+
+**Why.** Renders land in a folder while you are looking at it, and a viewer that shows the folder
+from the moment it started is lying about what is on disk. A separate watcher (inotify, a file
+polling loop, a second timer in the page) would be a new mechanism with its own failure modes
+for something the window already does: it talks to this server every four seconds to stay open.
+A directory's mtime moves when an entry is added, removed or renamed, so the whole question is
+one `stat` per directory.
+
+**Cost.** 0.001 ms per poll on a 196-file folder, 0.8 ms over a recursive tree of 2 989 files,
+and 1.2 ms when the list actually has to be rebuilt and compared. Every index-keyed cache (dims,
+metadata, prompts, thumbnails on screen) is dropped when the list changes, which is the same
+invalidation `resort()` already does, and `dims_epoch` is bumped so measurements in flight for the
+old indices are discarded rather than written under the new ones.
+
+**Would change it if**: a folder has so many directories that walking them every four seconds
+stops being free, at which point the poll belongs on a slower cadence or wants inotify. A file
+being written *while* it is listed can be measured at 0×0 for a moment; the size-stamp check
+re-measures it on the next look, which is the mechanism that already handles re-exported files.

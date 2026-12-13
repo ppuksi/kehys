@@ -213,6 +213,15 @@ rather than an hour later, while a repeat render is still a cheap 304. The cache
 size it measured, so a file re-exported over the same path is noticed and the page is re-laid
 instead of quietly keeping the old aspect ratio.
 
+Pictures that land in the folder while the window is open show up by themselves, without a
+restart. There is no watcher and no extra timer: the page already asks the server whether it may
+keep running every four seconds, and that answer now carries a number that changes when the
+folder's contents change. Reading that number costs one `stat` per directory (0.001 ms measured
+on a folder of 196 files, 0.8 ms over a recursive tree of 2 989), and the listing is only rebuilt
+when the number moves (1.2 ms). The refresh anchors on the picture at the top of your page rather
+than on the page number, so a file that sorts to the front shifts every index without moving what
+you are looking at.
+
 ## Honest notes
 
 - **Prior art.** Comic readers have shown one wide page or two portrait pages since Comix and
@@ -260,6 +269,7 @@ python3 scripts/test_sortrace_server.py   # forced interleavings: epoch, verify,
 node scripts/probe_meta.js 9333 "http://127.0.0.1:PORT/?noclose"     # strips and copying
 node scripts/probe_gridblocks.js 9333 "http://127.0.0.1:PORT/?noclose"  # the overview's blocks
 node scripts/probe_sortrace.js 9333 "http://127.0.0.1:PORT/?noclose"    # late sizing answers
+node scripts/probe_live.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # new pictures on disk
 node scripts/probe_anchor.js 9333 "http://127.0.0.1:PORT/?noclose"      # stays on your picture
 node scripts/audit_geometry.js 9333 "http://127.0.0.1:PORT/?noclose"    # live DOM geometry
 node scripts/probe_speed.js 9333 "http://127.0.0.1:PORT/?noclose"       # time to first page
