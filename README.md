@@ -273,6 +273,7 @@ node scripts/probe_live.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # new pic
 node scripts/probe_anchor.js 9333 "http://127.0.0.1:PORT/?noclose"      # stays on your picture
 node scripts/audit_geometry.js 9333 "http://127.0.0.1:PORT/?noclose"    # live DOM geometry
 node scripts/probe_speed.js 9333 "http://127.0.0.1:PORT/?noclose"       # time to first page
+node scripts/probe_refresh.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # files landing on disk
 
 python3 scripts/mktest.py [dir]          # 9 known shapes
 python3 scripts/mktest.py [dir] --many 300   # the 300-image folder the grid probes want
