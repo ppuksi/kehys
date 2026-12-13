@@ -273,3 +273,25 @@ is the same assumption `make` makes.
 
 **Would change it if**: the cache ever needs to survive a folder being rewritten in place with
 preserved timestamps, at which point the key needs a content hash and stops being cheap.
+
+## 16. Every text blob is read, and they are merged
+
+**Decision.** The recipe panel is built from *all* the text an image carries, not from the first
+blob that yields anything. A graph and a saved block are merged field by field: a field a later
+blob supplies fills a gap, and a real prompt replaces a guessed one.
+
+**Why.** krea2 splits one recipe across two blobs. The API graph in `prompt` has the sampler
+settings, but its CLIP encode takes its text from a builder node that composes the sentence at
+run time, so the graph holds no prompt at all: all ninety of the builder's fields are empty. The
+words are in the `parameters` block that the save node writes, together with the size and the
+model name. Reading the graph and stopping showed a sampler, a seed and no prompt, which looked
+like missing metadata rather than what it was: half a recipe.
+
+**Cost.** A field can now come from a blob the user did not expect, so the copied text and the
+displayed fields can have different sources. When the graph's prompt is only a guess (the longest
+string it can find), it is marked as one, and a real prompt from another blob wins.
+
+**Would change it if**: two blobs ever disagree about the same field and both are real. There is
+one case already: a krea2 PNG whose graph seed and saved seed differ, which means the seed was
+re-rolled after the queue and the graph holds the post-roll value. The graph is shown because it
+is the payload that ran; the disagreement is the workflow's, not the reader's.

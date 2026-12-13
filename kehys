@@ -252,6 +252,10 @@ GENERATION_FIELDS = {
     "variation seed", "hires upscale", "hires steps", "lora hashes", "ti hashes",
 }
 
+# Where a ComfyUI node keeps its words, and where a model loader keeps the model's name.
+TEXT_KEYS = ("text", "prompt", "string", "value", "text_g", "text_l")
+MODEL_KEYS = ("ckpt_name", "unet_name", "model_name", "checkpoint_name", "checkpoint")
+
 
 def _decode_comment(value: str) -> str:
     """Exif UserComment carries a charset prefix: 'UNICODE\\x00', 'ASCII\\x00\\x00\\x00'."""
@@ -300,26 +304,49 @@ def _is_comfy_api(raw: str) -> bool:
 
 
 def gen_summary(texts: dict[str, str]) -> tuple[dict, str]:
-    """(readable summary, raw text to copy) for whatever the file carries."""
+    """(readable summary, raw text to copy) for whatever the file carries.
+
+    Blobs are merged, not raced. A krea2 PNG carries a graph *and* an A1111-style block,
+    and neither is complete on its own: the graph has the sampler settings, the block has
+    the composed prompt, the size and the model name. Returning at the first blob that
+    said anything is why those images used to show a sampler and no prompt.
+    """
     order = ["prompt", "parameters", "UserComment", "invokeai_metadata", "workflow"]
     order += [k for k in texts if k not in order]
-    best: tuple[dict, str] = ({}, "")
+    merged: dict = {}
+    weak: dict = {}
+    copy_raw = ""
+    fallback: tuple[dict, str] = ({}, "")
     for key in order:
         raw = texts.get(key)
         if not raw:
             continue
+        low = raw.lower()
         if _is_comfy_api(raw):
             summary = comfy_summary(raw)
-            if summary:
-                return summary, raw
-        low = raw.lower()
-        if "sampler" in low and ("steps:" in low or "negative prompt" in low):
+        elif "sampler" in low and ("steps:" in low or "negative prompt" in low):
             summary = a1111_summary(raw)
-            if summary:
-                return summary, raw
-        if not best[1]:
-            best = ({"positive": _first_paragraph(raw)}, raw)
-    return best
+        else:
+            summary = {}
+        if not summary:
+            if not fallback[1]:
+                fallback = ({"positive": _first_paragraph(raw)}, raw)
+            continue
+        weak_fields = set(summary.get("_weak") or ())
+        for field, value in summary.items():
+            if field == "_weak" or not value:
+                continue
+            if not merged.get(field):
+                merged[field] = value
+                weak[field] = field in weak_fields
+            elif weak.get(field) and field not in weak_fields:
+                merged[field] = value          # a real prompt beats a guessed one
+                weak[field] = False
+        if not copy_raw or summary.get("positive"):
+            copy_raw = raw
+    if merged:
+        return merged, copy_raw
+    return fallback
 
 
 def _first_paragraph(raw: str) -> str:
@@ -337,10 +364,43 @@ def _link(value):
 
 def _node_text(node) -> str:
     inputs = (node or {}).get("inputs") or {}
-    for key in ("text", "prompt", "string", "value", "text_g", "text_l"):
+    for key in TEXT_KEYS:
         v = inputs.get(key)
         if isinstance(v, str) and v.strip():
             return v
+    return ""
+
+
+def _linked_text(nodes: dict, nid: str, depth: int = 6) -> str:
+    """The text a node holds, or the text at the end of the links it hands out.
+
+    Two shapes need this. A CLIP encode often takes its text from another node instead of
+    holding it, which is what krea2 workflows do, so following the link is the only way to
+    reach the words. And a prompt builder does not have one 'text' field: it has a dozen
+    named ones (subject, clothing, place, lighting) and composes the sentence at run time,
+    so there is no single string to find. Naming the fields it was given is honest; the
+    composed prompt, when the graph does not carry it, comes from the saved block, not
+    from here.
+    """
+    node = nodes.get(nid)
+    if not node or depth <= 0:
+        return ""
+    direct = _node_text(node)
+    if direct:
+        return direct
+    inputs = node.get("inputs") or {}
+    for key in TEXT_KEYS:
+        nxt = _link(inputs.get(key))
+        if nxt and nxt in nodes:
+            found = _linked_text(nodes, nxt, depth - 1)
+            if found:
+                return found
+    boring = ("name", "dtype", "version", "device", "type", "override", "seed")
+    named = [(k.replace("_", " "), v.strip()) for k, v in inputs.items()
+             if isinstance(v, str) and v.strip()
+             and not any(word in k.lower() for word in boring)]
+    if len(named) >= 2:
+        return ", ".join(f"{k}: {v}" for k, v in named)
     return ""
 
 
@@ -364,7 +424,7 @@ def comfy_summary(raw: str) -> dict:
         for key in ("positive", "negative"):
             nid = _link(si.get(key))
             if nid in nodes:
-                txt = _node_text(nodes[nid])
+                txt = _linked_text(nodes, nid)
                 if txt:
                     out[key] = txt
         model = _link(si.get("model"))
@@ -372,15 +432,23 @@ def comfy_summary(raw: str) -> dict:
             if not model or model not in nodes:
                 break
             mi = nodes[model].get("inputs") or {}
-            name = mi.get("ckpt_name") or mi.get("unet_name")
-            if isinstance(name, str):
+            name = next((mi.get(k) for k in MODEL_KEYS if isinstance(mi.get(k), str)), None)
+            if name:
                 out["model"] = name
                 break
             model = _link(mi.get("model"))
         latent = _link(si.get("latent_image"))
         li = (nodes.get(latent) or {}).get("inputs") or {}
-        if isinstance(li.get("width"), int) and isinstance(li.get("height"), int):
-            out["size"] = f"{li['width']}×{li['height']}"
+        width, height = li.get("width"), li.get("height")
+        if not (isinstance(width, int) and isinstance(height, int)):
+            # A resolution selector hands out the width and height as links too.
+            for value in (width, height):
+                hop = _link(value)
+                hi = (nodes.get(hop) or {}).get("inputs") or {}
+                width = hi.get("width", width) if isinstance(hi.get("width"), int) else width
+                height = hi.get("height", height) if isinstance(hi.get("height"), int) else height
+        if isinstance(width, int) and isinstance(height, int):
+            out["size"] = f"{width}×{height}"
         for src, dst in (("sampler_name", "sampler"), ("scheduler", "scheduler"),
                          ("steps", "steps"), ("cfg", "cfg"), ("denoise", "denoise")):
             if si.get(src) is not None:
@@ -396,7 +464,9 @@ def comfy_summary(raw: str) -> dict:
     if "positive" not in out:
         texts = [t for t in (_node_text(n) for n in nodes.values()) if t]
         if texts:
+            # A guess, and marked as one, so a real prompt from another blob wins.
             out["positive"] = max(texts, key=len)
+            out["_weak"] = ["positive"]
     return out
 
 
@@ -416,6 +486,8 @@ def a1111_summary(raw: str) -> dict:
                     continue
                 k, v = part.split(":", 1)
                 key = k.strip().lower()
+                if key == "cfg scale":                 # same field, A1111's spelling
+                    key = "cfg"
                 val = v.strip()
                 # only the fields worth reading: the tail often carries JSON blobs
                 # (civitai resources, lora hashes) that would print as noise
@@ -562,7 +634,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.20"
+VERSION = "0.21"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -1468,7 +1540,7 @@ function metaHtml(m) {
   if (g.sampler) gen.push(String(g.sampler));
   if (g.steps !== undefined) gen.push(g.steps + " steps");
   if (g.cfg !== undefined) gen.push("cfg " + g.cfg);
-  if (g.size && g.size !== `${m.w}×${m.h}`) gen.push(g.size);   // say it once
+  if (g.size && String(g.size).replace(/[x×]\s*/i, "×") !== `${m.w}×${m.h}`) gen.push(g.size);   // say it once
   if (g.seed !== undefined) gen.push("seed " + g.seed);
   if (Array.isArray(g.loras) && g.loras.length)
     gen.push(g.loras.length + " lora" + (g.loras.length > 1 ? "s" : ""));

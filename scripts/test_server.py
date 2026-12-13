@@ -44,6 +44,49 @@ COMFY_GRAPH = {
                      "clip": ["4", 1]}},
 }
 
+# krea2's own shape, and the one that used to show a sampler and no prompt: the CLIP encode
+# takes its text from a builder node, the builder composes the sentence at run time (so its
+# fields can all be empty), the model loader is not a checkpoint loader, and the latent size
+# comes from a resolution selector. Only the saved block carries the words.
+KREA2_GRAPH = {
+    "2": {"class_type": "KSampler",
+          "inputs": {"seed": 96604351258654, "steps": 8, "cfg": 1.0, "sampler_name": "euler",
+                     "scheduler": "beta57", "denoise": 1.0, "model": ["28", 0],
+                     "positive": ["6", 0], "negative": ["8", 0], "latent_image": ["90", 0]}},
+    "6": {"class_type": "CLIPTextEncode", "inputs": {"text": ["206", 0], "clip": ["28", 1]}},
+    "8": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["6", 0]}},
+    "28": {"class_type": "Power Lora Loader (rgthree)",
+           "inputs": {"model": ["120", 0], "clip": ["9", 0]}},
+    "90": {"class_type": "EmptyLatentImage",
+           "inputs": {"width": ["91", 0], "height": ["91", 0], "batch_size": 1}},
+    "91": {"class_type": "ResolutionSelector",
+           "inputs": {"aspect_ratio": "9:16 (Portrait Widescreen)", "megapixels": 2.0}},
+    "120": {"class_type": "DiffusionModelLoaderKJ",
+            "inputs": {"model_name": "Krea2/BSS_DesireX2_Amateur_Soft_INT8_ConvRot.safetensors"}},
+    "206": {"class_type": "Krea2Roll",
+            "inputs": {"seed": 1886217141, "subject": "", "place": "", "lighting": ""}},
+}
+KREA2_PARAMETERS = (
+    "a neutral hyper-realistic photograph, a woman hanging ornaments on a tall tree\n"
+    "Negative prompt: \n"
+    "Steps: 8, Sampler: Euler, CFG scale: 1.0, Seed: 133406798400108, Size: 1088x1920, "
+    "Scheduler: beta57, Model: BSS_DesireX2_Amateur_Soft_INT8_ConvRot, Version: ComfyUI"
+)
+
+# The same link, but with the builder's own fields filled: there is still no composed
+# sentence anywhere, so naming the fields is the honest answer.
+BUILDER_GRAPH = {
+    "3": {"class_type": "KSampler",
+          "inputs": {"seed": 7, "steps": 4, "cfg": 2.0, "sampler_name": "euler",
+                     "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["5", 0]}},
+    "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "sdxl.safetensors"}},
+    "5": {"class_type": "EmptyLatentImage", "inputs": {"width": 1024, "height": 1024}},
+    "6": {"class_type": "CLIPTextEncode", "inputs": {"text": ["9", 0], "clip": ["4", 1]}},
+    "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["4", 1]}},
+    "9": {"class_type": "PromptBuilder",
+          "inputs": {"subject": "a fox", "place": "a snowy wood", "lighting": "low sun"}},
+}
+
 
 def check(label, cond, detail: object = ""):
     print(("PASS  " if cond else "FAIL  ") + label + ("" if cond else f"   [{detail}]"))
@@ -112,6 +155,19 @@ def main() -> int:
     note = PngInfo()
     note.add_text("Description", "hand-written note about the plate: plate 12, second state")
     odd.save(os.path.join(tmp, "g_note.png"), pnginfo=note)
+
+    # krea2: graph with a linked, runtime-composed prompt, plus the block that has the words.
+    krea2 = Image.new("RGB", (1088, 1920), (35, 30, 25))
+    info = PngInfo()
+    info.add_text("prompt", json.dumps(KREA2_GRAPH))
+    info.add_text("parameters", KREA2_PARAMETERS)
+    krea2.save(os.path.join(tmp, "j_krea2.png"), pnginfo=info)
+
+    # The same link with the builder's fields filled in and no block to rescue it.
+    builder = Image.new("RGB", (1024, 1024), (30, 35, 30))
+    info = PngInfo()
+    info.add_text("prompt", json.dumps(BUILDER_GRAPH))
+    builder.save(os.path.join(tmp, "k_builder.png"), pnginfo=info)
 
     proc = subprocess.Popen([sys.executable, KEHYS, "--no-open", "--idle", "60", tmp],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -189,6 +245,38 @@ def main() -> int:
                   json.loads(body).get("chars") == 0 if status == 200 else False, status)
             status, _ = call(base + "api/prompt?i=99")
             check("prompt route bounds-checks the index", status == 400, status)
+
+            # krea2: the prompt is not in the graph at all, only in the saved block; the model
+            # loader is not a checkpoint loader; the size is a link. Reading one blob and
+            # returning showed a sampler and nothing else.
+            status, body = call(base + "api/meta?i=9")
+            gen = (json.loads(body).get("gen") if status == 200 else {}) or {}
+            check("a linked prompt is filled from the block that has it",
+                  gen.get("positive", "").startswith("a neutral hyper-realistic photograph"),
+                  str(gen.get("positive"))[:60])
+            check("the graph's settings survive the block's prompt",
+                  gen.get("sampler") == "euler" and gen.get("scheduler") == "beta57"
+                  and gen.get("steps") == 8, gen)
+            check("the model comes from the loader that names it",
+                  gen.get("model") == "Krea2/BSS_DesireX2_Amateur_Soft_INT8_ConvRot.safetensors",
+                  gen.get("model"))
+            check("cfg is one field, not two spellings",
+                  gen.get("cfg") == 1.0 and "cfg scale" not in gen, gen)
+            check("a size the graph only links comes from the block",
+                  gen.get("size") == "1088x1920", gen.get("size"))
+            status, body = call(base + "api/prompt?i=9")
+            raw = json.loads(body) if status == 200 else {}
+            check("copying a krea2 image copies the readable block",
+                  raw.get("text", "").startswith("a neutral hyper-realistic photograph"),
+                  str(raw.get("text"))[:50])
+
+            # A builder with its fields filled: no composed sentence exists, so the fields
+            # are named instead of showing nothing.
+            status, body = call(base + "api/meta?i=10")
+            gen = (json.loads(body).get("gen") if status == 200 else {}) or {}
+            check("a builder's named fields stand in for a prompt",
+                  "subject: a fox" in gen.get("positive", "")
+                  and "place: a snowy wood" in gen.get("positive", ""), gen.get("positive"))
 
             # Overview thumbnails: small, valid images, bounds-checked.
             status, body = call(base + "thumb/0")
@@ -341,7 +429,7 @@ def main() -> int:
                   and gen.get("negative", "").startswith("lowcontrast"), gen)
             check("keeps the useful A1111 fields",
                   gen.get("steps") == "24" and gen.get("model") == "hassakuXL_v14"
-                  and gen.get("cfg scale") == "7", gen)
+                  and gen.get("cfg") == "7", gen)
             check("drops the JSON debris from the tail",
                   not any("civitai" in k.lower() for k in gen), list(gen))
             status, body = call(base + "api/prompt?i=5")

@@ -3,6 +3,30 @@
 Versions are dated; kehys is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.21 — 2026-12-13
+
+**Fixed**
+- A krea2 PNG showed a sampler, a seed and no prompt. Its graph is not the whole recipe: the CLIP
+  encode takes its text from a builder node that composes the sentence at run time, so the graph
+  holds no prompt at all, and the model loader is not a checkpoint loader either. The recipe panel
+  now reads every text blob and merges them field by field, so the graph's settings and the saved
+  block's prompt, size and model name are shown together (`docs/DECISIONS.md` §16).
+- A CLIP encode whose text arrives over a link is followed, up to six hops, instead of being read
+  as empty. When the node at the end of the link is a builder with its fields filled in, the
+  fields are named (`subject: a fox, place: a snowy wood`), because there is no composed sentence
+  anywhere to show.
+- The model name is taken from `model_name` and `checkpoint_name` as well, so a
+  `DiffusionModelLoaderKJ` reports its model rather than nothing.
+- `CFG scale` from an A1111 block is now the same field as `cfg`, which the strip reads. A1111
+  files were showing no cfg value at all.
+- The size is no longer printed twice when the block writes `1088x1920` and the strip's own line
+  uses the multiplication sign.
+
+**Tests**
+- Two fixtures and eight assertions: a krea2 graph with a linked, runtime-composed prompt plus the
+  block that has the words, and a builder with its fields filled in and nothing to rescue it.
+  72 server assertions, all passing.
+
 ## 0.20 — 2026-12-13
 
 **Added**
