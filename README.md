@@ -78,7 +78,7 @@ kehys --opener gwenview ~/Pictures     # for one run
 | `1`–`9` | maximum images on one screen |
 | `[` `]` | pack tighter / bigger (the fill rule) |
 | `↑` `↓` | raise / lower the fill threshold (85 % default) |
-| `m` | metadata strips on or off, for every image on the page |
+| `m` | metadata: on hover, every panel, off (cycles) |
 | `m` held + `↑` `↓` | metadata text smaller / bigger (70 % default) |
 | `,` `.` | the same, without holding `m` |
 | hover an image | its own strip, after about 0.6 s |

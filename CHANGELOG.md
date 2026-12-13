@@ -28,6 +28,24 @@ Semantic-ish: `0.x` while the page rule can still change.
   answers with it, an added file bumps it and gets real dimensions at its new index, and a junk
   file plus a deletion count as one change with the list back where it started.
 
+## 0.24 — 2026-12-13
+
+**Fixed**
+- Hiding the metadata with `m` did not stick. "Off" was not a state of its own, it was a way back
+  to hover, so anything that re-laid the page with the pointer resting on a picture brought a panel
+  straight back: an arrow key was enough, and so was a render landing on disk. `m` is now a cycle
+  of three states, `hover` → `every panel` → `off`, and `off` means no panel appears for any
+  reason until `m` comes back round to hover. The hint names the state it just entered.
+- The grid suspends whatever state it found and gives that same one back, rather than assuming
+  "panels on" was the only thing to restore.
+
+**Tests**
+- `scripts/probe_metahold.js` now measures the cycle: hover shows one panel; `m` pins all and the
+  pin survives a page turn; the second `m` clears them; then an arrow press with the pointer on a
+  picture, hovering another picture, paging, a grid round trip and a file landing must all leave
+  nothing showing; the third `m` returns to hover. With the off state made ignorable again, the
+  same probe fails three of its ten checks.
+
 ## 0.23 — 2026-12-13
 
 **Fixed**

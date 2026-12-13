@@ -634,7 +634,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.23"
+VERSION = "0.24"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -1551,7 +1551,7 @@ const state = {
   metaCache: new Map(),
   verified: new Set(),
   imgEpoch: 1,                  // bumping it changes every image URL, see imgUrl()
-  grid: false, gridStart: 0, gridSel: 0,     // the "g" overview
+  grid: false, gridStart: 0, gridSel: 0, gridHeldMode: "",   // the "g" overview
   sortBy: "name", help: false,
   epoch: 0,                      // bumped whenever the indices change meaning (sort, jump)
   jumping: false,                // a window move is in flight (Home/End)
@@ -1568,7 +1568,8 @@ const bar = document.getElementById("bar");
 /* ------------------------------------------------------------- metadata -- */
 
 let hoverTimer = 0;          // hover reveal delay
-let metaAll = false;         // "m": every panel on the page at once
+let metaAll = false;         // "m" once: every panel on the page at once
+let metaOff = false;         // "m" twice: no panel at all, and hovering must not undo it
 
 function humanBytes(n) {
   const units = ["B", "kB", "MB", "GB", "TB"];
@@ -1662,6 +1663,7 @@ async function fillMeta(cell) {
 }
 
 async function showMeta(cell) {
+  if (metaOff) return;         // hidden on purpose: hovering is not a way to undo that
   const box = await fillMeta(cell);
   if (!box) return;
   if (!metaAll) {              // a hover shows one panel, unless "m" pinned them all
@@ -1684,22 +1686,33 @@ function hideMeta(now) {
 }
 
 async function toggleMeta() {
-  metaAll = !metaAll;
+  await applyMetaMode(META_MODES[(META_MODES.indexOf(metaModeName()) + 1) % META_MODES.length]);
+  const says = {
+    hover: "metadata: on hover",
+    all: "metadata: every panel — click one to copy the prompt, shift-click for the raw JSON",
+    off: "metadata: off, and hovering will not bring it back; m cycles to hover",
+  };
+  showHint(says[metaModeName()], metaAll ? 2600 : 1800);
+}
+
+function metaModeName() {
+  return metaOff ? "off" : metaAll ? "all" : "hover";
+}
+
+/* Three states, not two. With on/off only, "off" meant "back to hover", so re-laying the page
+   with the pointer over a picture popped a panel up again and the setting looked as if it would
+   not stick. */
+const META_MODES = ["hover", "all", "off"];
+
+async function applyMetaMode(mode) {
+  metaAll = mode === "all";
+  metaOff = mode === "off";
   const cells = cellsOnPage();
-  if (!metaAll) {
-    for (const cell of cells) {
-      const box = cell.querySelector(".meta");
-      if (box) box.classList.remove("on");
-    }
-    showHint("metadata off", 900);
-    return;
-  }
-  await Promise.all(cells.map(fillMeta));
+  if (metaAll) await Promise.all(cells.map(fillMeta));
   for (const cell of cells) {
     const box = cell.querySelector(".meta");
-    if (box) box.classList.add("on");
+    if (box) box.classList.toggle("on", metaAll);
   }
-  showHint("metadata on — click a panel to copy the prompt, shift-click for the raw JSON", 2600);
 }
 
 async function copyText(text) {
@@ -1821,8 +1834,9 @@ function openGrid() {
   state.gridStart = gridBlock(anchor);
   state.gridSel = anchor;
   state.grid = true;
-  state.gridHeldMeta = metaAll;         // suspended, not discarded
+  state.gridHeldMode = metaModeName();  // suspended, not discarded
   metaAll = false;
+  metaOff = false;
   for (const cell of cellsOnPage()) {
     const box = cell.querySelector(".meta");
     if (box) box.classList.remove("on");
@@ -1835,9 +1849,10 @@ function openGrid() {
 function closeGrid() {
   state.grid = false;
   document.getElementById("grid").classList.remove("on");
-  if (state.gridHeldMeta) {             // put back the strips the grid cleared
-    state.gridHeldMeta = false;
-    if (!metaAll) toggleMeta();
+  if (state.gridHeldMode) {             // put back the mode the grid suspended
+    const mode = state.gridHeldMode;
+    state.gridHeldMode = "";
+    applyMetaMode(mode);
   }
 }
 
@@ -1920,7 +1935,7 @@ const KEY_SHEET = [
   ["↑ ↓", "layout fill: bigger pictures ↔ more of them"],
   ["[ ]", "same as ↑ ↓"],
   ["1-9", "max images on one screen"],
-  ["m", "metadata strips for the whole page"],
+  ["m", "metadata: on hover, every panel, off (cycles)"],
   ["m + ↑ ↓", "metadata text size"],
   [", .", "the same, smaller / bigger"],
   ["click a strip", "copy the prompt (shift: the raw text)"],

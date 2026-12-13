@@ -341,3 +341,21 @@ thumbnail warming uses the same URL so it warms the entry the grid will then ask
 **Would change it if**: URLs could name the file directly (a path-safe id), at which point the
 epoch would be unnecessary. The test is `scripts/probe_clickstable.js`: with the epoch removed,
 the same build fails three of its five checks.
+
+## 19. `m` is a mode with three states, not a switch with two
+
+**Decision.** `m` cycles `hover` → `every panel` → `off`. In `off` no panel appears for any
+reason, hover included, until `m` comes back round.
+
+**Why.** With two states, "off" was really "back to hover", so hiding the metadata did not hold:
+pressing an arrow re-lays the page, the browser recomputes what is under the pointer, a fresh
+`.cell` gets `mouseenter`, and 650 ms later the panel the user had just dismissed was back. The
+same happened on any render, including a picture landing on disk. He read that, correctly, as the
+setting not sticking.
+
+**Cost.** One more flag and a cycle in the hint text, and `closeGrid()` has to remember which of
+the three states it suspended instead of only whether the panels were on.
+
+**Would change it if**: the off state should also survive a restart, which would make it a saved
+setting rather than a session mode; it is deliberately not saved, because a viewer that comes back
+with no metadata and no obvious reason looks broken.

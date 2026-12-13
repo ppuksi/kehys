@@ -1,7 +1,9 @@
-/** Does the "all metadata panels" state survive moving between views?
+/** The "m" key is a three-state cycle, and each state has to stick.
  *
- *  Every stage prints how many cells are on screen and how many of them have their panel
- *  showing, so the first stage that loses it is the one that names the bug.
+ *  hover -> all -> off -> hover.  The state that used to break was "off": it was really just
+ *  "back to hover", so re-laying the page with the pointer over a picture brought a panel
+ *  back and the setting looked as if it would not hold. This measures all three, including
+ *  what a mouse resting on a picture does to the off state.
  */
 const fs = require("fs");
 const path = require("path");
@@ -10,6 +12,8 @@ const PORT = process.argv[2] || "9333";
 const VIEWER = process.argv[3];
 const DIR = process.argv[4];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const NAMED = { Escape: 27, Enter: 13, ArrowRight: 39, ArrowLeft: 37,
+                ArrowUp: 38, ArrowDown: 40, Home: 36, End: 35 };
 const results = [];
 const check = (label, cond, detail = "") => {
   results.push(cond);
@@ -32,26 +36,31 @@ const check = (label, cond, detail = "") => {
   const ev = async (expression) => {
     const r = await send("Runtime.evaluate",
       { expression, returnByValue: true, awaitPromise: true, userGesture: true });
-    if (r.result?.exceptionDetails) console.log("page error", JSON.stringify(r.result.exceptionDetails).slice(0, 300));
+    if (r.result?.exceptionDetails) {
+      console.log("page error", JSON.stringify(r.result.exceptionDetails).slice(0, 300));
+    }
     return r.result?.result?.value;
   };
-  const NAMED = { Escape: 27, Enter: 13, ArrowRight: 39, ArrowLeft: 37,
-                  ArrowUp: 38, ArrowDown: 40, Home: 36, End: 35 };
   const key = async (k) => {
-    const named = k in NAMED;
     const base = { key: k, code: k, windowsVirtualKeyCode: NAMED[k] || 0,
                    nativeVirtualKeyCode: NAMED[k] || 0 };
     await send("Input.dispatchKeyEvent",
-      named ? { type: "rawKeyDown", ...base }
-            : { type: "keyDown", text: k, ...base });
+      k in NAMED ? { type: "rawKeyDown", ...base }
+                 : { type: "keyDown", text: k, ...base });
     await send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
   };
+  const move = async (x, y) => send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  const centre = async (n = 0) => JSON.parse(await ev(
+    `(() => { const el = [...document.querySelectorAll('.cell')][${n}];
+       if (!el) return 'null';
+       const b = el.getBoundingClientRect();
+       return JSON.stringify({ x: Math.round(b.left + b.width / 2),
+                               y: Math.round(b.top + b.height / 2) }); })()`));
   const panels = async () => JSON.parse(await ev(`JSON.stringify({
-    all: metaAll, grid: state.grid, help: state.help, page: state.page, pages: state.pages.length,
+    mode: metaOff ? "off" : metaAll ? "all" : "hover",
     cells: document.querySelectorAll('.cell').length,
     on: [...document.querySelectorAll('.cell .meta')].filter((b) => b.classList.contains('on')).length,
-    filled: [...document.querySelectorAll('.cell .meta')].filter((b) => b.dataset.filled === '1').length,
-  })`));
+    grid: state.grid, help: state.help, page: state.page, pages: state.pages.length })`));
 
   await send("Page.enable");
   await send("Emulation.setDeviceMetricsOverride",
@@ -60,59 +69,81 @@ const check = (label, cond, detail = "") => {
   await sleep(4000);
   console.log("start:", JSON.stringify(await panels()));
 
-  await key("m");
-  await sleep(1200);
-  const pinned = await panels();
-  console.log("after m:", JSON.stringify(pinned));
-  check("m turns every panel on", pinned.all && pinned.on === pinned.cells, JSON.stringify(pinned));
+  // hover: one panel at a time
+  let spot = await centre(1);
+  await move(spot.x, spot.y); await sleep(1200);
+  let p = await panels();
+  console.log("hover second picture:", JSON.stringify(p));
+  check("hover shows exactly one panel", p.mode === "hover" && p.on === 1, JSON.stringify(p));
 
-  // 1. next page
-  await key("ArrowRight");
-  await sleep(1500);
-  const nextPage = await panels();
-  console.log("next page:", JSON.stringify(nextPage));
-  check("still on after paging forward", nextPage.all && nextPage.on === nextPage.cells,
-        JSON.stringify(nextPage));
+  // all
+  await key("m"); await sleep(1200);
+  p = await panels();
+  console.log("after m:", JSON.stringify(p));
+  check("m pins every panel", p.mode === "all" && p.on === p.cells, JSON.stringify(p));
 
-  // 2. previous page
-  await key("ArrowLeft");
-  await sleep(1500);
-  const prevPage = await panels();
-  console.log("previous page:", JSON.stringify(prevPage));
-  check("still on after paging back", prevPage.all && prevPage.on === prevPage.cells,
-        JSON.stringify(prevPage));
+  await key("ArrowRight"); await sleep(1500);
+  p = await panels();
+  check("the pin holds across a page turn", p.mode === "all" && p.on === p.cells,
+        JSON.stringify(p));
+  await key("ArrowLeft"); await sleep(1500);
 
-  // 3. a layout change, which re-plans every page
-  await key("ArrowUp");
-  await sleep(1600);
-  const relaid = await panels();
-  console.log("after layout change:", JSON.stringify(relaid));
-  check("still on after a layout change", relaid.all && relaid.on === relaid.cells,
-        JSON.stringify(relaid));
+  // off
+  await key("m"); await sleep(1000);
+  p = await panels();
+  console.log("after m twice:", JSON.stringify(p));
+  check("m again turns every panel off", p.mode === "off" && p.on === 0, JSON.stringify(p));
 
-  // 4. out to the grid and back
-  await key("g");
-  await sleep(1200);
-  const inGrid = await panels();
-  await key("Escape");
-  await sleep(1500);
-  const afterGrid = await panels();
-  console.log("grid:", JSON.stringify(inGrid), "back:", JSON.stringify(afterGrid));
-  check("still on after visiting the grid", afterGrid.all && afterGrid.on === afterGrid.cells,
-        JSON.stringify(afterGrid));
+  // THE REPORTED BUG: pointer resting on a picture, then a layout key
+  spot = await centre(0);
+  await move(spot.x, spot.y);
+  await sleep(900);
+  await key("ArrowUp"); await sleep(1600);
+  p = await panels();
+  console.log("off + arrow with the pointer on a picture:", JSON.stringify(p));
+  check("an arrow press under the pointer does not bring a panel back",
+        p.mode === "off" && p.on === 0, JSON.stringify(p));
 
-  // 5. a picture lands, which re-reads the list and re-pages
+  // hovering another picture, and paging, while off
+  spot = await centre(2);
+  await move(spot.x, spot.y); await sleep(1500);
+  p = await panels();
+  check("hovering another picture while off shows nothing",
+        p.mode === "off" && p.on === 0, JSON.stringify(p));
+  await key("ArrowRight"); await sleep(1500);
+  p = await panels();
+  check("paging while off shows nothing", p.mode === "off" && p.on === 0, JSON.stringify(p));
+  await key("ArrowLeft"); await sleep(1500);
+
+  // the grid suspends and gives back the state it found
+  await key("g"); await sleep(1000);
+  await key("Escape"); await sleep(1500);
+  p = await panels();
+  check("the grid gives the off state back", p.mode === "off" && p.on === 0, JSON.stringify(p));
+
+  // the third press returns to hover, and hovering works again
+  await key("m"); await sleep(900);
+  spot = await centre(1);
+  await move(spot.x, spot.y); await sleep(1400);
+  p = await panels();
+  console.log("third m, then hover:", JSON.stringify(p));
+  check("the third press returns to hover and hover works",
+        p.mode === "hover" && p.on === 1, JSON.stringify(p));
+
+  // a picture landing on disk must not disturb the off state either
+  await key("m"); await sleep(600);          // hover -> all
+  await key("m"); await sleep(600);          // all -> off
   const first = fs.readdirSync(DIR).sort()[0];
   fs.copyFileSync(path.join(DIR, first), path.join(DIR, "99-late.png"));
   await sleep(8000);
-  const afterLand = await panels();
-  console.log("after a file landed:", JSON.stringify(afterLand));
-  check("still on after the folder changed",
-        afterLand.all && afterLand.on === afterLand.cells, JSON.stringify(afterLand));
+  p = await panels();
+  console.log("off + a file landed:", JSON.stringify(p));
+  check("a file landing does not disturb the off state", p.mode === "off" && p.on === 0,
+        JSON.stringify(p));
   fs.rmSync(path.join(DIR, "99-late.png"), { force: true });
 
   const failed = results.filter((r) => !r).length;
-  console.log(`\n${failed ? `${failed} FAILED` : "ALL META-HOLD CHECKS PASSED"}`);
+  console.log(`\n${failed ? `${failed} FAILED` : "ALL META-MODE CHECKS PASSED"}`);
   ws.close();
   process.exit(failed ? 1 : 0);
 })();
