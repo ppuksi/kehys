@@ -16,6 +16,7 @@ page from real image dimensions, never a fixed cell size.
 Keys:  -> / <- / space / PgUp / PgDn  page      Home / End  first / last
        f  fullscreen     Esc  leave fullscreen     1..9  max images per screen
        [ / ]  pack more / bigger images     z  pixel-perfect (no smoothing)
+       Delete  move the images on screen to the trash (Ctrl+Delete: no question)
        i  info        o  open this page's first image     q  quit
        click an image = open it in your image app (gwenview); click background = next
 
@@ -36,6 +37,7 @@ import shlex
 import shutil
 import socket
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,7 +46,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 # --------------------------------------------------------------------------- #
 # discovery
@@ -561,6 +563,109 @@ def raise_window(needle: str, delay: float = 1.3) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# trash -- what "delete" means here
+# --------------------------------------------------------------------------- #
+
+
+def trash_home() -> str:
+    """The desktop's trash for the home filesystem (freedesktop.org Trash spec)."""
+    root = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(root, "Trash")
+
+
+def trash_topdir(path: str) -> str:
+    """The mount point holding `path`: a per-mount trash has to live next to it."""
+    cur = os.path.dirname(os.path.abspath(path))
+    try:
+        dev = os.stat(cur).st_dev
+    except OSError:
+        return cur
+    while True:
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return cur
+        try:
+            if os.stat(parent).st_dev != dev:
+                return cur
+        except OSError:
+            return cur
+        cur = parent
+
+
+def device_of(path: str) -> int:
+    """st_dev of the nearest ancestor that exists: which filesystem a directory is on has
+    to be answerable before the trash directory itself has been created."""
+    cur = os.path.abspath(path)
+    while True:
+        try:
+            return os.stat(cur).st_dev
+        except OSError:
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return 0
+            cur = parent
+
+
+def trash_dir_for(path: str) -> str:
+    """Home trash when the file shares the home filesystem, otherwise the per-mount
+    trash ($topdir/.Trash/$uid when it is a sticky shared one, else $topdir/.Trash-$uid)."""
+    home = trash_home()
+    here = device_of(os.path.dirname(os.path.abspath(path)))
+    if device_of(os.path.dirname(home)) == here:
+        return home
+    top = trash_topdir(path)
+    shared = os.path.join(top, ".Trash")
+    try:
+        if os.path.isdir(shared) and os.stat(shared).st_mode & stat.S_ISVTX:
+            return os.path.join(shared, str(os.getuid()))
+    except OSError:
+        pass
+    return os.path.join(top, f".Trash-{os.getuid()}")
+
+
+def trash_file(path: str) -> str:
+    """Move one file into the trash and return where it landed.
+
+    kehys never unlinks a picture. Delete-then-Enter is a fast way to lose something, so
+    the file goes where the desktop's own file manager keeps its trash, with a
+    `.trashinfo` record so it can be restored. A file that cannot be trashed -- a
+    read-only mount, a filesystem that refuses the rename -- raises OSError and stays
+    where it is: the caller reports the reason instead of a silent disappearance.
+    """
+    path = os.path.abspath(path)
+    base = os.path.basename(path)
+    trash = trash_dir_for(path)
+    files_dir = os.path.join(trash, "files")
+    info_dir = os.path.join(trash, "info")
+    os.makedirs(files_dir, exist_ok=True)
+    os.makedirs(info_dir, exist_ok=True)
+    name, n = base, 1
+    while (os.path.exists(os.path.join(files_dir, name))
+           or os.path.exists(os.path.join(info_dir, name + ".trashinfo"))):
+        name = f"{base}.{n}"
+        n += 1
+    dest = os.path.join(files_dir, name)
+    info = os.path.join(info_dir, name + ".trashinfo")
+    tmp = f"{info}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("[Trash Info]\n")
+            fh.write("Path=" + quote(path) + "\n")
+            fh.write("DeletionDate=" + time.strftime("%Y-%m-%dT%H:%M:%S") + "\n")
+        os.replace(tmp, info)
+        os.rename(path, dest)
+    except OSError:
+        # no half-record: a .trashinfo with no file in files/ is litter in the trash view
+        for leftover in (tmp, info):
+            try:
+                os.unlink(leftover)
+            except OSError:
+                pass
+        raise
+    return dest
+
+
+# --------------------------------------------------------------------------- #
 # server
 # --------------------------------------------------------------------------- #
 
@@ -634,7 +739,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.25"
+VERSION = "0.26"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -1063,6 +1168,37 @@ class State:
             self._thumbs.clear()
         return len(self.files)
 
+    def delete(self, wanted: list[tuple[int, str]]) -> tuple[int, dict]:
+        """Trash the pictures the page says it is showing, and only those.
+
+        Each item is (index, basename as displayed). Both are checked against the live
+        list: an index whose basename no longer matches belongs to a different file, so
+        nothing at all is deleted and the page is told the folder moved instead of being
+        allowed to trash whatever happens to sit at that index now. Nothing is unlinked
+        either -- `trash_file()` puts each picture in the desktop's trash, so a
+        Delete-Enter on the wrong page is recoverable.
+        """
+        with self._lock:
+            targets: list[str] = []
+            for idx, name in wanted:
+                if not (0 <= idx < len(self.files)) or \
+                        os.path.basename(self.files[idx]) != name:
+                    return 409, {"changed": True, "deleted": [], "failed": []}
+                if self.files[idx] not in targets:
+                    targets.append(self.files[idx])
+        trashed: list[str] = []
+        failed: list[dict] = []
+        for path in targets:
+            try:
+                trash_file(path)
+                trashed.append(os.path.basename(path))
+            except OSError as exc:
+                failed.append({"name": os.path.basename(path), "error": exc.strerror or str(exc)})
+        if trashed:
+            self._stamps = {}                  # the folders certainly moved: look again
+            self.poll_folder()                 # list, dims epoch and generation together
+        return 200, {"changed": False, "deleted": trashed, "failed": failed}
+
     def settings_payload(self) -> dict:
         return {"minFill": self.opts.min_fill, "perPage": self.opts.per_page,
                 "metaScale": self.meta_scale, "shrink": self.opts.shrink,
@@ -1333,6 +1469,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, b"bad json", "text/plain")
             saved = self.state.apply_settings(incoming)
             return self._send(200, json.dumps(saved).encode(), "application/json")
+        if path == "/api/delete":
+            if not self._authorised(url):
+                return self._send(403, b"bad token", "text/plain")
+            try:
+                incoming = json.loads(body or b"{}")
+                items = incoming.get("items") if isinstance(incoming, dict) else None
+                if not isinstance(items, list) or not items or len(items) > 64:
+                    raise ValueError
+                wanted: list[tuple[int, str]] = []
+                for it in items:
+                    if not (isinstance(it, list) and len(it) == 2):
+                        raise ValueError
+                    wanted.append((int(it[0]), str(it[1])))
+            except (ValueError, TypeError):
+                return self._send(400, b"bad delete list", "text/plain")
+            code, payload = self.state.delete(wanted)
+            return self._send(code, json.dumps(payload).encode(), "application/json")
         if path in ("/quit", "/close"):
             if not self._authorised(url):
                 return self._send(403, b"bad token", "text/plain")
@@ -1440,6 +1593,21 @@ PAGE = r"""<!doctype html>
   #help { position:fixed; inset:0; display:none; align-items:center; justify-content:center;
           background:rgba(6,7,10,.94); }
   #help.on { display:flex; }
+  #confirm { position:fixed; inset:0; display:none; align-items:center; justify-content:center;
+             background:rgba(6,7,10,.94); }
+  #confirm.on { display:flex; }
+  #confirm .box { border:1px solid rgba(255,255,255,.14); border-radius:10px; padding:18px 24px;
+                  background:rgba(18,20,26,.98); box-shadow:0 10px 40px rgba(0,0,0,.6);
+                  max-width:min(760px, 82vw); }
+  #confirm .box b { font-size:15px; }
+  #confirm .names { margin:10px 0 12px; color:#dcebff; font-size:13px; line-height:1.5;
+                    max-height:38vh; overflow:auto; word-break:break-all; }
+  #confirm .keys { color:var(--dim); font-size:12px; }
+  #confirm kbd { background:#1b1e26; border:1px solid #2c313d; border-radius:4px; padding:1px 6px;
+                 font:inherit; color:#e8eef8; }
+  /* The pointer is hidden, not gone: any motion brings it straight back. Only the
+     pointer rests that long with nothing under it that wants a click. */
+  html.nocursor, html.nocursor * { cursor:none !important; }
   #help .sheet { border:1px solid rgba(255,255,255,.12); border-radius:10px; padding:16px 22px;
                  background:rgba(18,20,26,.97); box-shadow:0 10px 40px rgba(0,0,0,.6); }
   #help table { border-collapse:collapse; font-size:14px; }
@@ -1454,6 +1622,7 @@ PAGE = r"""<!doctype html>
 <div id="empty">no images here</div>
 <div id="grid"></div>
 <div id="help"><div class="sheet"><table><tbody id="helptable"></tbody></table></div></div>
+<div id="confirm"><div class="box"></div></div>
 <div id="hud"></div>
 <div id="hint"></div>
 <div id="bar"></div>
@@ -1553,6 +1722,7 @@ const state = {
   imgEpoch: 1,                  // bumping it changes every image URL, see imgUrl()
   grid: false, gridStart: 0, gridSel: 0, gridHeldMode: "",   // the "g" overview
   sortBy: "name", help: false,
+  confirm: null,                 // the delete prompt: [{idx, name}, ...] waiting for Enter
   epoch: 0,                      // bumped whenever the indices change meaning (sort, jump)
   jumping: false,                // a window move is in flight (Home/End)
 };
@@ -1846,6 +2016,7 @@ function openGrid() {
   }
   document.getElementById("grid").classList.add("on");
   renderGrid();
+  wakeCursor();                          // an overlay wants a visible pointer
   showHint("overview: arrows move, Enter opens, g or Esc closes", 2200);
 }
 
@@ -1972,6 +2143,8 @@ const KEY_SHEET = [
   ["click an image", "open it in your viewer"],
   ["o", "open this page's first image"],
   ["y  Y", "copy the path / the filename"],
+  ["Delete", "move the images on screen to the trash (Enter confirms)"],
+  ["Ctrl Del", "the same, without asking"],
   ["g", "overview grid of the folder"],
   ["Enter", "grid: open the selected picture"],
   ["Esc", "close the grid, leave fullscreen"],
@@ -1992,7 +2165,7 @@ function renderHelp() {
 
 function toggleHelp() {
   state.help = !state.help;
-  if (state.help) renderHelp();
+  if (state.help) { renderHelp(); wakeCursor(); }
   document.getElementById("help").classList.toggle("on", state.help);
 }
 
@@ -2059,6 +2232,126 @@ async function cycleSort() {
   reflow(state.startIdx);
   showHint("sorted by " + next, 1200);
 }
+
+/* ------------------------------------------------------------- deleting --
+   Delete acts on what is on the screen: the pictures on this page, or the one cell
+   the overview has selected. It asks first (a modal naming every file, Enter to
+   confirm, Esc to cancel); Ctrl+Delete skips the question. The files are trashed, not
+   unlinked, so the one-key path is recoverable, and the server is sent the index
+   together with the name the page believes is there: a stale screen is refused, not
+   obeyed.
+   ---------------------------------------------------------------------------- */
+
+function activeItems() {
+  if (state.grid) {
+    const name = state.names[state.gridSel];
+    return name ? [{ idx: state.gridSel, name }] : [];
+  }
+  const pg = state.pages[state.page];
+  if (!pg) return [];
+  const seen = new Set();
+  const out = [];
+  for (const row of pg.lay.cellRows) {
+    for (const c of row.cells) {
+      if (seen.has(c.idx)) continue;
+      seen.add(c.idx);
+      out.push({ idx: c.idx, name: state.names[c.idx] });
+    }
+  }
+  return out;
+}
+
+function askDelete(items) {
+  if (!items.length) return;
+  state.confirm = items;
+  const n = items.length;
+  document.querySelector("#confirm .box").innerHTML =
+    `<b>Move ${n} image${n === 1 ? "" : "s"} to the trash?</b>` +
+    `<div class="names">${items.map((it) => escapeHtml(it.name)).join("<br>")}</div>` +
+    `<div class="keys"><kbd>Enter</kbd> move to the trash &nbsp;·&nbsp; ` +
+    `<kbd>Esc</kbd> keep them &nbsp;·&nbsp; <kbd>Ctrl</kbd>+<kbd>Del</kbd> next time ` +
+    `without asking</div>`;
+  document.getElementById("confirm").classList.add("on");
+  wakeCursor();
+}
+
+function closeConfirm() {
+  state.confirm = null;
+  document.getElementById("confirm").classList.remove("on");
+}
+
+async function doDelete(items) {
+  closeConfirm();
+  if (!items.length || !state.token) return;
+  const q = { method: "POST",
+              headers: { "X-Kehys-Token": state.token, "Content-Type": "application/json" },
+              body: JSON.stringify({ items: items.map((it) => [it.idx, it.name]) }) };
+  let r, j;
+  try {
+    r = await fetch("/api/delete", q);
+    j = await r.json().catch(() => ({}));
+  } catch (e) {
+    showHint("could not delete: " + e.message, 2800);
+    return;
+  }
+  if (r.status === 409) {          // the folder moved under the prompt: never guess
+    showHint("the folder changed · nothing was deleted", 2400);
+    await refreshManifest();
+    return;
+  }
+  if (!r.ok) { showHint("delete refused (" + r.status + ")", 2400); return; }
+  const gone = (j.deleted || []).length;
+  const bad = j.failed || [];
+  if (gone) {
+    // refreshManifest() speaks for itself ("N gone from disk"), so say what actually
+    // happened last: the pictures went to the trash, where they can be taken back.
+    await refreshManifest();
+    showHint(`moved ${gone} image${gone === 1 ? "" : "s"} to the trash` +
+             (bad.length ? ` · ${bad.length} stayed` : ""), 2600);
+  }
+  if (bad.length) {
+    showHint(`could not delete ${bad[0].name}: ${bad[0].error}`, 3400);
+  }
+}
+
+function deleteActive(skipPrompt) {
+  if (!state.token) return;
+  const items = activeItems();
+  if (!items.length) return;
+  if (skipPrompt) doDelete(items); else askDelete(items);
+}
+
+/* --------------------------------------------------------- cursor rest --
+   Over the pictures the pointer has nothing to point at, and on a full-screen page
+   moving it to the corner just to stop it covering something was a chore. It fades out
+   of its own accord after two seconds of stillness and comes back the instant the mouse
+   moves or a key is pressed. Not while something wants a click: an open metadata strip,
+   the overview, the key sheet, the delete prompt.
+   ------------------------------------------------------------------------ */
+
+const CURSOR_IDLE_MS = 2000;
+let ptrX = -1, ptrY = -1;
+let cursorTimer = 0;
+
+function cursorRest() {
+  if (state.grid || state.help || state.confirm) return;
+  const under = document.elementFromPoint(ptrX, ptrY);
+  if (!under) return;                       // the pointer is outside the window
+  if (under.closest(".meta.on")) return;    // a strip is there to be clicked
+  document.documentElement.classList.add("nocursor");
+}
+
+function wakeCursor() {
+  document.documentElement.classList.remove("nocursor");
+  clearTimeout(cursorTimer);
+  cursorTimer = setTimeout(cursorRest, CURSOR_IDLE_MS);
+}
+
+window.addEventListener("mousemove", (e) => {
+  ptrX = e.clientX;
+  ptrY = e.clientY;
+  wakeCursor();
+}, { passive: true });
 
 function showHint(text, ms) {
   hint.textContent = text;
@@ -2427,8 +2720,24 @@ window.addEventListener("keyup", (e) => {
 });
 
 window.addEventListener("keydown", (e) => {
+  const isDel = e.key === "Delete" || e.key === "Del" || e.code === "Delete";
+  // Ctrl+Delete is the shortcut that skips the question, so it has to be read before the
+  // modifier guard below (which would otherwise drop it as a browser chord)
+  if (isDel && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    if (!e.repeat) deleteActive(true);
+    return;
+  }
   if (e.ctrlKey || e.metaKey || e.altKey) return;   // Ctrl+Q belongs to the browser
+  wakeCursor();
   const k = e.key;
+  if (state.confirm) {                 // the delete prompt is modal, like the key sheet
+    e.preventDefault();
+    if (e.repeat) return;
+    if (k === "Enter") doDelete(state.confirm);
+    else if (k === "Escape") { closeConfirm(); showHint("nothing was deleted", 1600); }
+    return;
+  }
   if (state.help) {                    // the sheet is modal: nothing acts behind it
     e.preventDefault();
     if (k === "q") { if (state.token) quit(); return; }
@@ -2436,8 +2745,8 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (state.grid) {                    // the overview owns the keyboard while it is up
-    // ? f h z i are about the window, not the grid: let them through untouched
-    if (!["?", "f", "h", "z", "i"].includes(k)) {
+    // ? f h z i and Delete are about the window/list, not the grid's cursor: let them through
+    if (!["?", "f", "h", "z", "i", "Delete", "Del"].includes(k)) {
       if (k === "ArrowRight") { e.preventDefault(); moveGridSel(1); }
       else if (k === "ArrowLeft") { e.preventDefault(); moveGridSel(-1); }
       else if (k === "ArrowDown") { e.preventDefault(); moveGridSel(GRID_COLS); }
@@ -2467,7 +2776,8 @@ window.addEventListener("keydown", (e) => {
     else fillBy(k === "ArrowUp" ? 0.05 : -0.05);            // arrows: the layout rule
     return;
   }
-  if (e.repeat && (k === "f" || k === "z" || k === "q" || k === "o")) return;
+  if (e.repeat && (k === "f" || k === "z" || k === "q" || k === "o" || k === "Delete")) return;
+  if (k === "Delete" || k === "Del") { e.preventDefault(); deleteActive(false); }
   if (k === "ArrowRight" || k === " " || k === "PageDown" || k === "n") {
     e.preventDefault(); go(1);
   } else if (k === "ArrowLeft" || k === "PageUp" || k === "p") {
@@ -2505,7 +2815,7 @@ window.addEventListener("keydown", (e) => {
 
 let wheelLock = 0;
 window.addEventListener("wheel", (e) => {
-  if (state.grid || state.help) return;      // overlays own the pointer too, not just keys
+  if (state.grid || state.help || state.confirm) return;   // overlays own the pointer too, not just keys
   const now = performance.now();
   if (now - wheelLock < 220) return;
   if (Math.abs(e.deltaY) < 12) return;
@@ -2529,7 +2839,7 @@ async function openExternal(idx) {
 }
 
 window.addEventListener("click", (e) => {
-  if (state.help) return;                    // the sheet is modal
+  if (state.help || state.confirm) return;   // the sheet and the prompt are modal
   // the grid's own handler closes it before this runs, so ask where the click happened
   if (e.target.closest && e.target.closest("#grid")) return;
   const cell = e.target.closest ? e.target.closest(".cell") : null;

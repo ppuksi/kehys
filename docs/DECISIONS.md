@@ -379,3 +379,54 @@ the visible page, which is a handful of strings.
 
 **Would change it if**: insertions in the middle of the folder became common, at which point the
 untouched test rarely fires and the plan would want patching in place instead of being redone.
+
+## 21. Delete trashes what is on screen, and refuses a screen it cannot vouch for
+
+**Decision.** `Delete` acts on the cells of the page in front of the reader (in the overview, on
+the selected cell). It asks first — a modal naming every file, `Enter` confirms, `Esc` cancels —
+and `Ctrl+Delete` skips the question. The client posts `(index, basename)` pairs to
+`POST /api/delete`; the server checks every pair against its live list under one lock, and if
+any name is not the name at that index it answers `409` and deletes nothing. Files are moved to
+the freedesktop trash, never unlinked.
+
+**Why.** Two separate hazards, and both are cheap to close. The first is losing a picture: a
+key that acts on several files at once with one keystroke afterwards is a way to lose four
+pictures to a slip, so it asks, says the names in full, and sends them to the trash where the
+desktop's file manager can bring them back. The second is the index: an index is not a file.
+Between a prompt being drawn and `Enter` arriving, a render can land, a sort can run, or another
+window can delete; acting on the index alone would then trash whatever moved into its place. The
+name is the file's own claim about which picture the reader is looking at, so sending both is the
+same anchor discipline §17 and §18 already use, applied to the one route that destroys data.
+
+**Cost.** One extra field per cell in the request and one comparison per item in the server.
+`trash_file()` is 60 lines of the freedesktop Trash spec (home trash, per-mount `.Trash-$uid`,
+`.trashinfo` record, no collision with an existing name). A path on a filesystem that cannot
+hold a trash — a read-only mount, a root-owned top directory — is refused with its reason, so on
+those mounts the key does nothing rather than lying.
+
+**Would change it if**: the viewer ever deletes in bulk from the overview across several blocks
+(it would want per-item reporting instead of one batch verdict), or if a "delete permanently"
+mode were asked for: that one would need its own confirmation every time and no trash step.
+
+## 22. The pointer gets out of the way, and only over the pictures
+
+**Decision.** After two seconds without mouse motion the page adds `nocursor` to `<html>`, which
+sets `cursor: none` on everything. Any `mousemove`, any key press or any overlay opening removes
+the class. The timer does not hide the pointer while the overview, the key sheet or the delete
+prompt is up, nor while the pointer is over an open metadata strip (`elementFromPoint` at the
+last known position decides).
+
+**Why.** On a full-screen page the pointer sits on top of a picture and the only way to read what
+is under it was to move it to a corner, which is a chore per page turn. Two seconds is long
+enough that it never vanishes while the reader is aiming at something, and short enough that it
+is gone by the time they are reading. The overlays are excluded because there the pointer *is*
+the instrument: a strip is clicked to copy a prompt, the grid is clicked to jump, the prompt
+asks for a decision.
+
+**Cost.** One class, one timer, one listener. Hovering a cell still triggers its metadata strip
+after 650 ms regardless of the hidden pointer, so nothing about the panels changes.
+
+**Would change it if**: it should be a setting (a saved `cursorIdle` in milliseconds, `0` = never),
+which is a two-line change to `clamp_settings()` and the settings table — deliberately not done
+until someone wants the delay gone, because a preferences dialog inside an image viewer is how a
+viewer stops being one.

@@ -86,6 +86,8 @@ kehys --opener gwenview ~/Pictures     # for one run
 | click an image | open it in your image app |
 | `o` | open this page's first image |
 | `y` / `Y` | copy the path / the filename of this page's first image |
+| `Delete` | move the images on screen to the trash — it lists them and waits for `Enter` (`Esc` keeps them) |
+| `Ctrl`+`Delete` | the same, without the question |
 | `g` | overview grid of thumbnails; arrows move, `Enter` opens, `g` or `Esc` closes |
 | `s` | re-sort the folder while it is open: name → mtime → size |
 | `f` / `Esc` | fullscreen on / off (`Esc` is the browser's own fullscreen exit) |
@@ -154,6 +156,32 @@ copies the raw text exactly, ready to paste back into ComfyUI or A1111. An image
 all copies its filename instead.
 
 If the image library cannot open a file, kehys says so instead of inventing a pixel size.
+
+## Deleting
+
+`Delete` acts on what is on the screen: the pictures on this page. It asks first, in a modal that
+lists every file it is about to move — `Enter` moves them to the trash, `Esc` leaves them alone,
+and `Ctrl`+`Delete` skips the question next time. In the overview the selection is the one
+picture it acts on.
+
+Nothing is unlinked. The files go to the desktop's trash — `$XDG_DATA_HOME/Trash` on the home
+filesystem, the per-mount `.Trash-$uid` on another one — with the `.trashinfo` record your file
+manager needs to restore them, so `Delete` then `Enter` on the wrong page is recoverable. A file
+that cannot be trashed (a read-only mount, a filesystem that refuses the rename) stays where it
+is and the reason is shown instead.
+
+The page sends each index together with the name it is showing, and the server checks both
+against its live list before touching anything: if the folder moved under an open prompt, the
+whole batch is refused and nothing is deleted. Afterwards the page re-pages around the picture
+you were on; if that was one of the deleted ones, the next one slides into its place.
+
+## The pointer
+
+Over the pictures there is nothing to point at, so the pointer hides itself after two seconds of
+stillness and comes back the moment the mouse moves or a key is pressed. That is what made
+full-screen reading need a trip to the corner. It stays visible over anything that wants a click:
+an open metadata strip, the overview, the key sheet, the delete prompt. It is one constant in the
+page (`CURSOR_IDLE_MS`), not a setting.
 
 ## Options
 
@@ -239,7 +267,9 @@ you are looking at.
 - **The server** binds loopback (an ephemeral port by default), refuses a non-loopback `Host` on
   every route, never accepts a filesystem path from a request (routes are index-keyed and
   bounds-checked), and every mutating route needs a POST plus a per-run token. Another page in
-  your browser cannot drive it.
+  your browser cannot drive it. The one route that removes anything, `POST /api/delete`, takes
+  index-and-name pairs that must match the server's own list, and moves files to the trash rather
+  than unlinking them.
 - **Formats.** Whatever Pillow can open can be transcoded for display, so TIFF, HEIC and their
   friends show up even though browsers cannot decode them. Animated GIF and WebP pass through
   untouched while they are under the transcode threshold, so the browser plays them; above it
@@ -277,6 +307,7 @@ node scripts/probe_refresh.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # file
 node scripts/probe_clickstable.js 9333 "http://127.0.0.1:PORT/?noclose" DIR LOG SHOT   # clicks match pixels
 node scripts/probe_metahold.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # the m pin survives moving
 node scripts/probe_flashless.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # a landing render does not twitch
+node scripts/probe_delete.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # Delete, the prompt, the pointer
 
 python3 scripts/mktest.py [dir]          # 9 known shapes
 python3 scripts/mktest.py [dir] --many 300   # the 300-image folder the grid probes want

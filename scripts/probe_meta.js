@@ -62,6 +62,17 @@ await sleep(2500);
 const defaultsBack = await evaluate("Math.round(state.metaScale * 100) / 100");
 check("the probe starts from the default text size", defaultsBack === 0.7, defaultsBack);
 
+/* m cycles hover -> every panel -> off (docs/DECISIONS.md §19), so reaching the pinned
+   state means asking whether it is already there: a blind press from "off" lands on
+   "hover" and leaves every strip dark, which used to read as a broken key. */
+const pinPanels = async () => {
+  for (let i = 0; i < 3; i += 1) {
+    if ((await evaluate("document.querySelectorAll('.meta.on').length")) > 0) return;
+    await key("m", "KeyM", 77);
+    await sleep(500);
+  }
+};
+
 const cells = await evaluate("document.querySelectorAll('.cell').length");
 const panels = await evaluate("document.querySelectorAll('.cell .meta').length");
 check("a panel exists inside every image", cells > 0 && panels === cells, `cells=${cells} panels=${panels}`);
@@ -138,8 +149,7 @@ check("m + up-arrow enlarges the text", parseFloat(sizeAfter2) > parseFloat(size
 check("m + up-arrow leaves the fill alone", (await evaluate("state.minFill")) === fillHeld);
 await holdM(false);
 if ((await evaluate("document.querySelectorAll('.meta.on').length")) === 0) {
-  await key("m", "KeyM", 77);             // panels on again for the copy test
-  await sleep(700);
+  await pinPanels();                      // panels on again for the copy test
 }
 check("strips are back on after the hold",
       (await evaluate("document.querySelectorAll('.meta.on').length")) === cells);
@@ -358,7 +368,7 @@ if (targetCell) {
 }
 
 // Opening the overview used to discard the `m` pin instead of suspending it.
-await key("m", "KeyM", 77);
+await pinPanels();
 await sleep(600);
 const pinnedBefore = await evaluate("document.querySelectorAll('.meta.on').length");
 await key("g", "KeyG", 71);

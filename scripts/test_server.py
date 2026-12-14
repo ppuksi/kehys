@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from PIL import Image, ImageDraw
@@ -173,7 +174,8 @@ def main() -> int:
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             env={**os.environ,
                                  "XDG_CACHE_HOME": os.path.join(tmp, "cache"),
-                                 "XDG_CONFIG_HOME": os.path.join(tmp, "config")})
+                                 "XDG_CONFIG_HOME": os.path.join(tmp, "config"),
+                                 "XDG_DATA_HOME": os.path.join(tmp, "data")})
     base = None
     try:
         deadline = time.time() + 20
@@ -509,6 +511,72 @@ def main() -> int:
             check("and the list is back where it started",
                   json.loads(body).get("total") == start_total, json.loads(body).get("total"))
             os.unlink(os.path.join(tmp, "z_notes.txt"))
+
+            # Deleting what is on screen: POST /api/delete takes (index, name) pairs, refuses
+            # the whole batch when a name no longer sits at that index, and trashes rather
+            # than unlinks, so the fast key is recoverable.
+            status, body = call(base + "api/list")
+            cur = json.loads(body)
+            first_name, second_name = cur["files"][0], cur["files"][1]
+            status, _ = call(base + "api/delete", method="POST",
+                             body=json.dumps({"items": [[0, first_name]]}).encode())
+            check("POST /api/delete without a token is refused", status == 403, status)
+            status, _ = call(base + "api/delete", method="POST", token=manifest.get("token"),
+                             body=b"not json")
+            check("delete rejects a broken body", status == 400, status)
+            status, _ = call(base + "api/delete", method="POST", token=manifest.get("token"),
+                             body=json.dumps({"items": []}).encode())
+            check("delete rejects an empty list", status == 400, status)
+            status, _ = call(base + "api/delete", method="POST", token=manifest.get("token"),
+                             body=json.dumps({"items": [[0, "not_what_is_there.jpg"],
+                                                        [1, second_name]]}).encode())
+            check("one stale name refuses the whole batch", status == 409, status)
+            check("so neither file was touched",
+                  os.path.exists(os.path.join(tmp, first_name))
+                  and os.path.exists(os.path.join(tmp, second_name)), first_name)
+            status, body = call(base + "api/delete", method="POST", token=manifest.get("token"),
+                                body=json.dumps({"items": [[0, first_name],
+                                                            [1, second_name]]}).encode())
+            gone = json.loads(body) if status == 200 else {}
+            check("delete trashes every picture the page named",
+                  status == 200 and sorted(gone.get("deleted", []))
+                  == sorted([first_name, second_name]), body[:200])
+            check("and they are gone from the folder",
+                  not os.path.exists(os.path.join(tmp, first_name))
+                  and not os.path.exists(os.path.join(tmp, second_name)), first_name)
+            trash_files = os.path.join(tmp, "data", "Trash", "files")
+            check("trashed, not unlinked", os.path.exists(os.path.join(trash_files, first_name)),
+                  trash_files)
+            info = os.path.join(tmp, "data", "Trash", "info", first_name + ".trashinfo")
+            check("with a Trash Info record naming the path it came from",
+                  os.path.exists(info)
+                  and f"Path={urllib.parse.quote(os.path.join(tmp, first_name))}"
+                  in open(info, encoding="utf-8").read(), info)
+            status, body = call(base + "api/list")
+            after = json.loads(body)
+            check("the list is shorter straight away",
+                  after.get("total") == cur["total"] - 2
+                  and first_name not in after.get("files", []), after.get("total"))
+            check("and the generation moved with it", after.get("gen", 0) > cur.get("gen", 0),
+                  f'{cur.get("gen")} -> {after.get("gen")}')
+
+            # A folder that cannot be written must not lose the picture: the reply reports
+            # the failure and the file stays put.
+            status, body = call(base + "api/list")
+            survivor = json.loads(body)["files"][0]
+            os.chmod(tmp, 0o555)
+            try:
+                status, body = call(base + "api/delete", method="POST",
+                                    token=manifest.get("token"),
+                                    body=json.dumps({"items": [[0, survivor]]}).encode())
+            finally:
+                os.chmod(tmp, 0o755)
+            refused = json.loads(body) if status == 200 else {}
+            check("a file that cannot be trashed is reported, not swallowed",
+                  status == 200 and not refused.get("deleted")
+                  and len(refused.get("failed", [])) == 1, body[:200])
+            check("and stays exactly where it was",
+                  os.path.exists(os.path.join(tmp, survivor)), survivor)
 
             status, _ = call(base + "quit")
             check("GET /quit is gone", status == 404, status)

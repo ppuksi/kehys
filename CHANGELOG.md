@@ -3,6 +3,46 @@
 Versions are dated; kehys is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.26 — 2026-12-14
+
+**Added**
+- `Delete` moves the pictures on the screen to the trash. It asks first, in a modal that names
+  every file it is about to move: `Enter` confirms, `Esc` keeps them, and `Ctrl+Delete` skips
+  the question. In the overview the selection is the one picture it acts on; the key sheet has
+  both bindings. Nothing is unlinked: each file goes to the freedesktop trash
+  (`$XDG_DATA_HOME/Trash` on the home filesystem, the per-mount `.Trash-$uid` elsewhere) with a
+  `.trashinfo` record, so a mistyped `Delete`-`Enter` can be taken back. A file that cannot be
+  trashed — a read-only mount, a filesystem that refuses the rename — stays where it is and the
+  reason is printed (`POST /api/delete`, `docs/DECISIONS.md` §21).
+- The pointer hides itself after two seconds of stillness over a picture, and comes back on the
+  first mouse motion or key press. On a full-screen page, moving it out of the way was the last
+  bit of housekeeping left; now it gets out of the way by itself. It stays visible over anything
+  that wants a click: an open metadata strip, the overview, the key sheet, the delete prompt
+  (`docs/DECISIONS.md` §22).
+
+**The handshake behind the delete**
+- The page sends an index **together with the basename it is showing** for each cell, and the
+  server checks both against its live list under one lock. A stale screen — the folder moved
+  under an open prompt — gets `409` and nothing is deleted, rather than trashing whatever
+  happens to sit at that index now. After a successful trash the server rebuilds its list, bumps
+  the generation and the page re-pages around the picture it was on; if that picture was one of
+  the deleted ones, the next one slides into its place.
+
+**Tests**
+- `scripts/test_server.py`: thirteen more assertions (92 in total) — token gate, a broken body, an
+  empty list, one stale `(index, name)` refusing the whole batch, the file landing in the trash
+  with a `.trashinfo` naming its old path, the list and generation moving straight away, and a
+  read-only folder reporting a failure instead of losing the picture.
+- `scripts/probe_delete.js` (29 checks): the pointer hides after 1.9 s and not before, comes back
+  on motion, stays visible over an open strip and hides again over the picture; then the prompt
+  opens on `Delete` and names exactly the pictures on the page, a second `Delete` does not stack
+  a second prompt, `Esc` keeps them, `Enter` trashes every one of them, the list and the hint
+  agree, and `Ctrl+Delete` goes without asking. Control build (class add removed, prompt skipped)
+  fails nine.
+- `scripts/probe_meta.js` used to press `m` blindly and expect the pinned state; with the
+  three-state mode of 0.19 that only works from one of three states, so it failed 3 of 70 on a
+  plain folder. It now asks until the strips are up (`pinPanels`).
+
 ## 0.22 — 2026-12-13
 
 **Added**
