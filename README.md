@@ -178,10 +178,12 @@ you were on; if that was one of the deleted ones, the next one slides into its p
 ## The pointer
 
 Over the pictures there is nothing to point at, so the pointer hides itself after two seconds of
-stillness and comes back the moment the mouse moves or a key is pressed. That is what made
-full-screen reading need a trip to the corner. It stays visible over anything that wants a click:
-an open metadata strip, the overview, the key sheet, the delete prompt. It is one constant in the
-page (`CURSOR_IDLE_MS`), not a setting.
+stillness and comes back the moment the mouse moves or a key with something for the pointer to do
+is pressed (`m`, `g`, `?`, `Delete`, `i`). Turning the page does **not** bring it back: arrows,
+space, `PgUp/PgDn`, `n`/`p`, `Home`/`End`, `1`–`9` and `[`/`]` leave a parked pointer parked, so it
+stays out of the way while you read. It stays visible over anything that wants a click: an open
+metadata strip, the overview, the key sheet, the delete prompt. It is one constant in the page
+(`CURSOR_IDLE_MS`) and one key set (`CURSOR_QUIET`), not a setting.
 
 ## Options
 

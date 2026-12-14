@@ -3,6 +3,28 @@
 Versions are dated; kehys is a personal tool and does not follow a release cadence.
 Semantic-ish: `0.x` while the page rule can still change.
 
+## 0.27 — 2026-12-14
+
+**Fixed**
+- Paging flashed the pointer back. Every `keydown` re-woke it, so `→` showed the cursor over the
+  picture the reader had just turned to and it faded out again two seconds later — the opposite
+  of what the hiding is for. The keys that only turn or re-lay the page (arrows, space,
+  `PgUp/PgDn`, `n`/`p`, `Home`/`End`, `1`–`9`, `[`/`]`) no longer wake it: a parked pointer stays
+  parked while the reader pages. Keys that open or change something for the pointer to aim at (`m`,
+  `g`, `?`, `Delete`, `i`, `h`, `z`) still bring it back, and any mouse motion as before.
+
+**Tests**
+- `scripts/probe_delete.js` (42 checks): the pointer is hidden after two seconds, then `→`, PgDn
+  and `←` must each leave it hidden, including after the new page has laid out; `i` must bring it
+  back and it hides again once the pointer rests. The control build — the same code with the
+  `CURSOR_QUIET` check removed, so every keydown wakes the pointer again — fails those four.
+- The probe also grew two guards while this was being proven: `landOnFirstPage()` re-asks for page
+  0 because a refresh lands on the four-second ping and then jumps to its own anchor (a jump of
+  the probe's that overlaps it loses, and page 0 becomes the anchor's page), and
+  `guardProbePage()` aborts before `Delete` is pressed if the page holds anything that is not one
+  of the probe's own copies. A failed page check had once gone on to trash three fixture
+  pictures.
+
 ## 0.26 — 2026-12-14
 
 **Added**

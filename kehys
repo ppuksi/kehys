@@ -739,7 +739,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.26"
+VERSION = "0.27"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -2325,11 +2325,19 @@ function deleteActive(skipPrompt) {
    Over the pictures the pointer has nothing to point at, and on a full-screen page
    moving it to the corner just to stop it covering something was a chore. It fades out
    of its own accord after two seconds of stillness and comes back the instant the mouse
-   moves or a key is pressed. Not while something wants a click: an open metadata strip,
-   the overview, the key sheet, the delete prompt.
+   moves or a key with something for the pointer to do is pressed. Not while something
+   wants a click: an open metadata strip, the overview, the key sheet, the delete prompt.
+
+   Turning the page is deliberately NOT a wake: the first version woke on every keydown,
+   so every arrow press flashed the pointer back and it faded again two seconds later.
+   A parked pointer stays parked while the reader pages.
    ------------------------------------------------------------------------ */
 
 const CURSOR_IDLE_MS = 2000;
+// keys that only turn or re-lay the page: they have nothing for the pointer to do
+const CURSOR_QUIET = new Set(["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown", " ",
+                              "PageDown", "PageUp", "Home", "End", "n", "p",
+                              "[", "]", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
 let ptrX = -1, ptrY = -1;
 let cursorTimer = 0;
 
@@ -2729,8 +2737,8 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;   // Ctrl+Q belongs to the browser
-  wakeCursor();
   const k = e.key;
+  if (!CURSOR_QUIET.has(k)) wakeCursor();           // paging leaves a parked pointer parked
   if (state.confirm) {                 // the delete prompt is modal, like the key sheet
     e.preventDefault();
     if (e.repeat) return;

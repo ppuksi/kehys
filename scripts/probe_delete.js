@@ -86,7 +86,13 @@ await evaluate(`fetch('/api/settings', { method: 'POST',
 await sleep(2500);
 
 const before = await evaluate("({ total: state.total, files: state.names })");
-const source = before.files.find((n) => /\.(jpe?g|png)$/i.test(n));
+// A run that was interrupted (SIGPIPE from `| head`, a failed assertion, a crash) leaves its
+// copies behind; they are the probe's own, and picking one as the source would let the sweep
+// below delete the file it is copying from.
+for (const f of fs.readdirSync(FOLDER)) {
+  if (/^00-probe-/.test(f)) fs.unlinkSync(path.join(FOLDER, f));
+}
+const source = before.files.find((n) => /\.(jpe?g|png)$/i.test(n) && !/^00-probe-/.test(n));
 if (!source) {
   console.log("FAIL  no image in the folder to copy");
   process.exit(1);
@@ -116,6 +122,24 @@ check("after two seconds over a picture the pointer is hidden", (await hidden())
 check("and the picture really has no cursor",
       (await evaluate("getComputedStyle(document.querySelector('.cell')).cursor")) === "none",
       await evaluate("getComputedStyle(document.querySelector('.cell')).cursor"));
+
+// Turning the page must not flash it back: until 0.27 every keydown re-woke the pointer, so
+// each arrow press showed it for two seconds over the picture the reader had just turned to.
+await key("ArrowRight", "ArrowRight", 39);
+check("an arrow key turns the page without showing the pointer", (await hidden()) === true);
+await sleep(900);
+check("and the new page lands with it still hidden", (await hidden()) === true);
+await key("PageDown", "PageDown", 34);
+check("the same for PgDn", (await hidden()) === true);
+await key("ArrowLeft", "ArrowLeft", 37);
+await sleep(600);
+check("and coming back a page does not show it either", (await hidden()) === true);
+
+// Keys that act on the window (not on the page position) still need a visible pointer.
+await key("i", "KeyI", 73);
+check("a key with something for the pointer to do brings it back", (await hidden()) === false);
+await sleep(2400);
+check("and it goes again once the pointer rests", (await hidden()) === true);
 
 await moveTo(centre.x + 3, centre.y + 3);
 check("any motion brings it straight back", (await hidden()) === false);
@@ -187,16 +211,45 @@ async function dropCopies(n) {
   return names;
 }
 
+// A refresh lands on the four-second ping and then jumps to its own anchor, so a jump of ours
+// that overlaps it loses (page 0, then the anchor page a moment later). Ask for page 0 until the
+// page really is the probe's copies: the folder's own pictures must never be under the cursor
+// when Delete is pressed.
+async function landOnFirstPage() {
+  for (let i = 0; i < 6; i += 1) {
+    await evaluate("jumpTo(0)");
+    await sleep(900);
+    const mine = await evaluate(`(() => {
+      const pg = state.pages[state.page];
+      if (!pg) return false;
+      const names = pg.lay.cellRows.flatMap((r) => r.cells.map((c) => state.names[c.idx] || ""));
+      return names.length > 0 && names.every((n) => n.startsWith(${JSON.stringify(PREFIX)}));
+    })()`);
+    if (mine) return true;
+  }
+  return false;
+}
+
+// A failed guard must abort, not fall through: the next thing the probe does is press Delete.
+function guardProbePage(names, label) {
+  const ok = names.length > 0 && names.every((n) => n.startsWith(PREFIX));
+  check(label, ok, JSON.stringify(names));
+  if (!ok) {
+    console.log("ABORT  the page holds files that are not the probe's: refusing to press Delete");
+    clearProbes();
+    ws.close();
+    process.exit(1);
+  }
+}
+
 const copies = await dropCopies(6);
 const landed = await evaluate(
   `state.names.filter((x) => x.startsWith(${JSON.stringify(PREFIX)})).length`);
 check("the probe's own copies reach the window", landed === copies.length, landed);
 
-await evaluate("jumpTo(0)");
-await sleep(1200);
+await landOnFirstPage();
 const showing = await screenItems();
-check("the page is made of the probe's own copies",
-      showing.length > 0 && showing.every((n) => n.startsWith(PREFIX)), JSON.stringify(showing));
+guardProbePage(showing, "the page is made of the probe's own copies");
 
 // Delete asks first, and names every file it is about to move.
 await key("Delete", "Delete", 46);
@@ -247,11 +300,9 @@ const copies2 = await dropCopies(6);
 const landed2 = await evaluate(
   `state.names.filter((x) => x.startsWith(${JSON.stringify(PREFIX)})).length`);
 check("a second batch of copies is on disk", landed2 === copies2.length, landed2);
-await evaluate("jumpTo(0)");
-await sleep(1200);
+await landOnFirstPage();
 const showing2 = await screenItems();
-check("and on screen", showing2.length > 0
-      && showing2.every((n) => n.startsWith(PREFIX)), JSON.stringify(showing2));
+guardProbePage(showing2, "and on screen");
 await key("Delete", "Delete", 46, 2);      // modifiers 2 = Ctrl
 check("Ctrl+Delete asks nothing", (await confirmOn()) === false);
 let gone2 = 0;
@@ -268,8 +319,7 @@ const copies3 = await dropCopies(3);
 const landed3 = await evaluate(
   `state.names.filter((x) => x.startsWith(${JSON.stringify(PREFIX)})).length`);
 check("a third batch of copies is on disk", landed3 === copies3.length, landed3);
-await evaluate("jumpTo(0)");
-await sleep(1200);
+await landOnFirstPage();
 await key("g", "KeyG", 71);
 await sleep(700);
 check("the overview is open with its selection on a cell", (await evaluate(
@@ -277,6 +327,7 @@ check("the overview is open with its selection on a cell", (await evaluate(
 await key("ArrowRight", "ArrowRight", 39);
 await sleep(300);
 const selName = await evaluate("state.names[state.gridSel]");
+guardProbePage([selName], "the grid's selection is one of the probe's own copies");
 await key("Delete", "Delete", 46);
 const listed3 = await evaluate("state.confirm ? state.confirm.map((it) => it.name) : []");
 check("over the grid, Delete names only the selected picture",

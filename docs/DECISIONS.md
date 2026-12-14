@@ -411,8 +411,11 @@ mode were asked for: that one would need its own confirmation every time and no 
 ## 22. The pointer gets out of the way, and only over the pictures
 
 **Decision.** After two seconds without mouse motion the page adds `nocursor` to `<html>`, which
-sets `cursor: none` on everything. Any `mousemove`, any key press or any overlay opening removes
-the class. The timer does not hide the pointer while the overview, the key sheet or the delete
+sets `cursor: none` on everything. Any `mousemove`, any key that has something for the pointer to
+do (`m`, `g`, `?`, `Delete`, `i`, `h`, `z`) or any overlay opening removes the class. The keys
+that only turn or re-lay the page — arrows, space, `PgUp/PgDn`, `n`/`p`, `Home`/`End`, `1`–`9`,
+`[`/`]` — are in `CURSOR_QUIET` and wake nothing: a parked pointer stays parked while the reader
+pages. The timer does not hide the pointer while the overview, the key sheet or the delete
 prompt is up, nor while the pointer is over an open metadata strip (`elementFromPoint` at the
 last known position decides).
 
@@ -421,10 +424,14 @@ is under it was to move it to a corner, which is a chore per page turn. Two seco
 enough that it never vanishes while the reader is aiming at something, and short enough that it
 is gone by the time they are reading. The overlays are excluded because there the pointer *is*
 the instrument: a strip is clicked to copy a prompt, the grid is clicked to jump, the prompt
-asks for a decision.
+asks for a decision. Paging is excluded for the same reason in reverse: the first version woke on
+every `keydown`, so every `→` flashed the pointer over the picture the reader had just turned to
+and it faded two seconds later — noise that undid the whole point. Paging only moves pictures, so
+it has nothing for a pointer to do.
 
-**Cost.** One class, one timer, one listener. Hovering a cell still triggers its metadata strip
-after 650 ms regardless of the hidden pointer, so nothing about the panels changes.
+**Cost.** One class, one timer, one listener, one set of paging keys (`CURSOR_QUIET`). Hovering a
+cell still triggers its metadata strip after 650 ms regardless of the hidden pointer, so nothing
+about the panels changes.
 
 **Would change it if**: it should be a setting (a saved `cursorIdle` in milliseconds, `0` = never),
 which is a two-line change to `clamp_settings()` and the settings table — deliberately not done
