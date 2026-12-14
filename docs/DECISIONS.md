@@ -470,8 +470,17 @@ a directory boundary without invalidating cached bytes (they would then want a c
 rather than a path hash — which would cost a read per file at listing time, and that is the one
 thing the listing must not do). The parity proof is `scripts/test_server.py`: an id follows its
 file through a re-sort, a numeric URL is refused, and the old URL shape is a 404. The control
-build, with ids set to indices again, fails four server assertions and three of five checks in
-`scripts/probe_clickstable.js`.
+build, with ids set to indices again, fails three server assertions and three of five checks in
+`scripts/probe_clickstable.js` (a variant that also lets `path_for_id` accept digits fails a
+fourth, "an id that names no file is refused"; my first note said four because my first control
+was that variant — Reviewer B measured the faithful one in the 0.28 audit).
+
+**A note on `?r=`.** The revision is belt-and-braces, not the identity: `/img` and `/thumb` answer
+`Cache-Control: no-cache` with a content-hash ETag, so a revalidation would carry the new bytes
+anyway. §18's own evidence is that Chrome reuses a URL's decoded bytes inside one document without
+revalidating (that was the 0.23 bug), which is why the revision stays: it costs one extra 200 per
+repaired picture and nothing on any other page turn. If a measurement ever shows the browser
+revalidating properly on a re-used URL, the revision can go and the URL stays the file's id.
 
 ## 24. The tidy that followed: dead lines, one bound, one helper, one pinned read
 
@@ -495,7 +504,41 @@ whose path is resolved under the lock now races the re-sort in a different place
 test had to be re-armed one lock acquisition later (`after=1` in `TriggerLock.arm`) to keep
 forcing the same window; with the guard removed it still fails.
 
+**Two more deltas, named by the 0.28 audit and fixed in 0.29.** The single helper changed two
+counts nobody meant to change: the boot's "nothing readable at the start" fallback asked for
+`CHUNK` (64) and got 24, and `cycleSort` gained the fallback branch it never had. The first is
+restored (`resetWindow(idx, fallback = 24)`, and the boot passes `CHUNK`); the second is kept and
+this line is its record, because a sort that lands on an unreadable first page is exactly when the
+fallback is wanted. The dead `state.dims = new Array(state.total).fill(null)` the boot allocated
+only for the helper to throw away is gone too. And the manifest's one-snapshot read now has its
+own interleave test (`TriggerLock` fires a list change on its lock): with the snapshot unwound to
+two unlocked reads it fails.
+
 **Would change it if**: `_meta`'s 256 cap proved too small for a folder of mixed sources (the
 cost is one re-read of EXIF/PNG text per panel after 256 different pictures have been looked at in
 one session — measured as sub-millisecond per file on the small test set, and the panel is
 fetched on demand).
+
+## 25. A command-line flag must not become a preference
+
+**Decision.** `settings_payload()` — the body of `GET /api/settings` and the manifest's
+`settings` — reports the **saved** `opener`, not `opts.opener`. The running value stays what the
+`--opener` flag or the saved setting resolved to; only the report changed.
+
+**Why.** A read-then-write of the settings API wrote a per-run flag into the user's file. A probe
+run started a server with `--opener <its temp dir>/opener.sh` and *without* `XDG_CONFIG_HOME`,
+read `/api/settings` (which answered with the running opener) and posted it back: the saved file
+then said `"opener": ".../opener.sh"`, and every click in the real viewer tried to run a script
+that belonged to a test. The run's missing env var is the primary fault (probes must point
+`XDG_CONFIG_HOME` at their own temp dir); the server answering with a flag value is the
+amplification, and it is the part the code can prevent. `minFill`/`perPage`/`shrink` still report
+the running values on purpose: the page draws from them and a `-n 3` on the command line must win
+over the saved 6.
+
+**Cost.** One field changes source. A client that wants the effective opener no longer sees it
+through `/api/settings`; nothing in the page reads it (the server uses `opts.opener` to open).
+`test_server.py` now launches the server with `--opener flag-only-opener` and the "sane defaults"
+check asserts `opener == ""`: with the old field that check fails.
+
+**Would change it if**: the settings API grows a way to set an opener for one run only (a query
+parameter), at which point the effective value could be reported separately and honestly.

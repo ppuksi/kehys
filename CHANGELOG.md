@@ -7,6 +7,21 @@ One line per change. The long-form notes — every measurement, check count and 
 as written at the time — moved to [`docs/PROOFS.md`](docs/PROOFS.md) in 0.28; the reasoning
 behind each design lives in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 0.29 — 2026-12-15
+
+- `--opener` can no longer become a saved preference: `/api/settings` and the manifest's
+  `settings` report the **saved** opener, not the running flag, so a client that reads settings
+  and writes them back does not persist a per-run `--opener`. Found when a run's probe server,
+  started without `XDG_CONFIG_HOME`, saved its temporary opener path into the real
+  `~/.config/kehys/settings.json`: clicks then tried to run that script. The setting is restored
+  and a running window picks the corrected value up through `POST /api/settings`.
+- 0.28 audit items (Reviewer B; Reviewer A's live battery was cut short by the incident above): the
+  manifest's one-snapshot read has its own interleave test (two unlocked reads fail it), the
+  "same bytes after a sort" check compares the bytes rather than a JPEG magic, `resetWindow(idx,
+  fallback)` keeps the boot's `CHUNK` fallback (and `cycleSort`'s new fallback branch is recorded
+  as a change), the dead boot `dims` allocation is gone, and §23's control count is three server
+  assertions, not four.
+
 ## 0.28 — 2026-12-14
 
 - `/img/<id>` and `/thumb/<id>` name the **file** (an id hashed from its path), not its index, so a

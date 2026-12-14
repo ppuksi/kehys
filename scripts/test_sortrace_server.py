@@ -152,6 +152,28 @@ def main():
           f"{state3.files[state3.start_index]} vs {wanted}")
     check("and it is still an anchor", state3.start_anchor is True, state3.start_anchor)
 
+    # ------------------------------------------------------ the manifest snapshot --
+    # Names and ids are two arrays built from one list. Reading the list twice could pair a
+    # name from the old order with an id from the new one; the trigger fires a list change
+    # (one file gone, ids rebuilt) on the manifest's own lock acquisition.
+    root = tempfile.mkdtemp(prefix="kehys-manifest-")
+    state4 = make_state(mod, root, count=8)
+    lock4 = TriggerLock(state4._lock)
+    state4._lock = lock4
+
+    def drop_one():
+        state4.files = state4.files[1:]
+        state4.reindex_ids()
+
+    lock4.arm(drop_one)
+    man = state4.manifest()
+    by_name = {os.path.basename(p): mod.file_id(p) for p in state4.files}
+    aligned = (len(man["files"]) == len(man["ids"]) == man["total"]
+               and all(ident and by_name.get(name) == ident
+                       for name, ident in zip(man["files"], man["ids"])))
+    check("a list change on the manifest's lock is seen whole, not half", lock4.fired and aligned,
+          f"fired={lock4.fired} files={len(man['files'])} ids={man['ids'][:3]}")
+
     print("")
     print(f"{len(fails)} FAILED" if fails else "INTERLEAVE CONTROLS PASSED")
     return 1 if fails else 0

@@ -737,7 +737,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.28"
+VERSION = "0.29"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -1254,7 +1254,10 @@ class State:
     def settings_payload(self) -> dict:
         return {"minFill": self.opts.min_fill, "perPage": self.opts.per_page,
                 "metaScale": self.meta_scale, "shrink": self.opts.shrink,
-                "opener": self.opts.opener, "hud": self.settings.get("hud", "auto")}
+                # the SAVED opener, not the running one: a --opener flag is for this run
+                # only, and a client that reads /api/settings and writes it back must not
+                # turn a command-line flag into the user's preference (a probe did once)
+                "opener": self.settings.get("opener", ""), "hud": self.settings.get("hud", "auto")}
 
     def apply_settings(self, values: dict) -> dict:
         """Persist and adopt: the layout knobs, the text size, and the set-once preferences."""
@@ -2106,7 +2109,7 @@ function moveGridSel(delta) {
    be written out three times (jumpTo, cycleSort, the boot promise), and each copy had to
    remember which of dims / pages / verified / epoch to reset: one helper instead, so a
    fourth caller cannot forget one of them. The caller reflows, because it knows the anchor. */
-async function resetWindow(idx) {
+async function resetWindow(idx, fallback = 24) {
   state.lo = idx;
   state.hi = idx;
   state.dims = [];
@@ -2116,7 +2119,7 @@ async function resetWindow(idx) {
   if (state.hi === state.lo) {          // nothing readable there: fall back to the top
     state.lo = 0;
     state.hi = 0;
-    await ensureRange(0, 24);
+    await ensureRange(0, fallback);
   }
 }
 
@@ -2947,7 +2950,6 @@ fetch("/api/list").then((r) => r.json()).then(async (m) => {
   state.ids = m.ids || [];
   state.total = m.total || m.files.length;
   state.gen = m.gen || 0;
-  state.dims = new Array(state.total).fill(null);
   state.maxPer = m.maxPerPage || 6;
   state.minFill = m.minFill ?? 0.85;
   state.startIdx = m.startIndex || 0;
@@ -2966,7 +2968,7 @@ fetch("/api/list").then((r) => r.json()).then(async (m) => {
   showHint("←  →  page   ·   ↑ ↓ layout fill   ·   hold m + ↑ ↓ text size   ·   " +
            "m metadata (click a panel to copy the prompt)   ·   f fullscreen   ·   q quit", 7000);
   // only the first screenful is needed to paint; everything else streams in behind
-  await resetWindow(state.startIdx);
+  await resetWindow(state.startIdx, CHUNK);
   if (state.wantGrid) {                  // `g` pressed before the manifest landed
     state.wantGrid = false;
     openGrid();

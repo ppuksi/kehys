@@ -170,7 +170,10 @@ def main() -> int:
     info.add_text("prompt", json.dumps(BUILDER_GRAPH))
     builder.save(os.path.join(tmp, "k_builder.png"), pnginfo=info)
 
-    proc = subprocess.Popen([sys.executable, KEHYS, "--no-open", "--idle", "60", tmp],
+    # --opener here is a per-run flag: it must not show up as a saved setting, so the
+    # "sane defaults" check below also proves settings_payload() reports the saved opener.
+    proc = subprocess.Popen([sys.executable, KEHYS, "--no-open", "--idle", "60",
+                             "--opener", "flag-only-opener", tmp],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             env={**os.environ,
                                  "XDG_CACHE_HOME": os.path.join(tmp, "cache"),
@@ -354,6 +357,7 @@ def main() -> int:
             status, _ = call(base + "api/sort", method="POST", token=manifest.get("token"),
                              body=json.dumps([]).encode())
             check("sort rejects a body that is not an object", status == 400, status)
+            wide_before = call(base + "img/" + ids[names.index("a_wide.jpg")])[1]
             status, body = call(base + "api/sort", method="POST", token=manifest.get("token"),
                                 body=json.dumps({"by": "size"}).encode())
             check("sort accepts a real key", status == 200, status)
@@ -375,7 +379,12 @@ def main() -> int:
                   f"{names.index('a_wide.jpg')} -> {sorted_ids.index(moved)}")
             same_twice = call(base + "img/" + moved)
             check("so the URL for that picture serves the same bytes after the sort",
-                  same_twice[0] == 200 and same_twice[1][:2] == b"\xff\xd8", same_twice[0])
+                  same_twice[0] == 200 and same_twice[1] == wide_before,
+                  f"{same_twice[0]} {len(wide_before)} -> {len(same_twice[1])}")
+            # and the bytes under our name are still that file's, not a neighbour's
+            other_bytes = call(base + "img/" + sorted_ids[names.index("a_wide.jpg")])
+            check("while the index it used to sit at names a different picture now",
+                  other_bytes[0] == 200 and other_bytes[1] != wide_before, other_bytes[0])
             # put the folder back in name order: the checks below use fixed indices
             status, _ = call(base + "api/sort", method="POST", token=manifest.get("token"),
                              body=json.dumps({"by": "name"}).encode())
@@ -393,7 +402,7 @@ def main() -> int:
 
             status, body = call(base + "api/settings")
             first = json.loads(body) if status == 200 else {}
-            check("settings have sane defaults",
+            check("settings have sane defaults and a --opener flag stays out of them",
                   first == {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                             "shrink": 2600, "opener": "", "hud": "auto"}, first)
             status, _ = call(base + "api/settings", method="POST",
