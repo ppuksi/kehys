@@ -280,60 +280,63 @@ def main() -> int:
                   "subject: a fox" in gen.get("positive", "")
                   and "place: a snowy wood" in gen.get("positive", ""), gen.get("positive"))
 
-            # Overview thumbnails: small, valid images, bounds-checked.
-            status, body = call(base + "thumb/0")
+            # Overview thumbnails: small, valid images, addressed by the file's id.
+            listing = json.loads(call(base + "api/list")[1])
+            names, ids = listing["files"], listing["ids"]
+            status, body = call(base + "thumb/" + ids[0])
             check("thumbnail is served", status == 200 and body[:2] == b"\xff\xd8", status)
             check("thumbnail is small",
                   len(body) < os.path.getsize(os.path.join(tmp, "a_wide.jpg")), len(body))
-            status, _ = call(base + "thumb/99")
-            check("thumbnail route bounds-checks the index", status == 400, status)
+            status, _ = call(base + "thumb/0")
+            check("an index is not an id: the old URL is refused", status == 404, status)
+            status, _ = call(base + "thumb/" + "0" * 16)
+            check("an id that names no file is refused", status == 404, status)
 
             # A 16-bit greyscale file must still have a thumbnail (Pillow's I;16 cannot be
             # resampled, and the first version of /thumb answered 404 for it).
-            idx16 = json.loads(call(base + "api/list")[1])["files"].index("h_sixteen.png")
-            status, body = call(base + f"thumb/{idx16}")
+            status, body = call(base + "thumb/" + ids[names.index("h_sixteen.png")])
             check("a 16-bit greyscale image has a thumbnail",
                   status == 200 and body[:2] == b"\xff\xd8", f"{status} {body[:40]!r}")
-            check("and a broken file does not", call(base + "thumb/" + str(
-                  json.loads(call(base + "api/list")[1])["files"].index(
-                      "d_broken.jpg")))[0] == 404)
+            check("and a broken file does not",
+                  call(base + "thumb/" + ids[names.index("d_broken.jpg")])[0] == 404)
 
             # Thumbnails are cached on disk, so a second run of kehys does not decode again.
             thumbs_root = os.path.join(tmp, "cache", "kehys", "thumbs")
             cached = [os.path.join(dp, f) for dp, _, fs in os.walk(thumbs_root) for f in fs]
             check("thumbnails are written to a disk cache", len(cached) >= 1, len(cached))
-            first_bytes = call(base + "thumb/1")[1]
+            first_bytes = call(base + "thumb/" + ids[1])[1]
 
             # A re-exported file is a different file: neither cache may answer with the old
             # pixels (the in-memory caches used to be keyed by index only).
-            names = json.loads(call(base + "api/list")[1])["files"]
-            tiff_idx = names.index("i_plate.tiff")
-            img_before = call(base + f"img/{tiff_idx}")[1]
-            img_again = call(base + f"img/{tiff_idx}")[1]
+            tiff_id = ids[names.index("i_plate.tiff")]
+            img_before = call(base + f"img/{tiff_id}")[1]
+            img_again = call(base + f"img/{tiff_id}")[1]
             check("the transcoded payload is what the cache is holding",
                   img_again == img_before, f"{len(img_before)} vs {len(img_again)}")
             Image.new("RGB", (1400, 1000), (10, 200, 40)).save(
                 os.path.join(tmp, "i_plate.tiff"), compression="tiff_lzw")
-            img_after = call(base + f"img/{tiff_idx}")[1]
+            img_after = call(base + f"img/{tiff_id}")[1]
             check("a re-exported file is not served from the /img cache",
                   img_after != img_before, f"{len(img_before)} -> {len(img_after)}")
             Image.new("RGB", (1600, 900), (200, 20, 20)).save(wide, quality=85)
             Image.new("RGB", (1600, 900), (20, 200, 20)).save(tall, quality=85)
-            thumb_after = call(base + "thumb/1")[1]
+            thumb_after = call(base + "thumb/" + ids[1])[1]
             check("nor from the /thumb cache", thumb_after != first_bytes,
                   f"{len(first_bytes)} -> {len(thumb_after)}")
             check("and the new thumbnail lands on disk too",
                   len([f for dp, _, fs in os.walk(thumbs_root) for f in fs]) > len(cached),
                   len(cached))
 
-            # /thumb is index-keyed, so it must revalidate like /img rather than cache.
-            req = urllib.request.Request(base + "thumb/0")
+            # The URL names the file, so the browser may keep it: the ETag has to carry
+            # the revalidation instead of a short max-age.
+            req = urllib.request.Request(base + "thumb/" + ids[0])
             with urllib.request.urlopen(req, timeout=15) as r:
                 cache_control = r.headers.get("Cache-Control", "")
                 etag = r.headers.get("ETag", "")
             check("a thumbnail is revalidated, not cached for ten minutes",
                   cache_control == "no-cache" and etag.startswith('"'), cache_control)
-            req = urllib.request.Request(base + "thumb/0", headers={"If-None-Match": etag})
+            req = urllib.request.Request(base + "thumb/" + ids[0],
+                                         headers={"If-None-Match": etag})
             try:
                 with urllib.request.urlopen(req, timeout=15) as r:
                     revalidate = r.status
@@ -363,6 +366,16 @@ def main() -> int:
                   f"{man3.get('files', [''])[0]} vs {smallest}")
             status, body = call(base + "api/dims?s=0&n=3")
             check("dimensions still work after a re-sort", status == 200, status)
+            # An index moved under every picture; the id belongs to the file, so the same
+            # URL is still the same picture (the old epoch URL was a different one).
+            sorted_ids = json.loads(call(base + "api/list")[1])["ids"]
+            moved = ids[names.index("a_wide.jpg")]
+            check("the id follows its file through a re-sort",
+                  sorted_ids.index(moved) != names.index("a_wide.jpg"),
+                  f"{names.index('a_wide.jpg')} -> {sorted_ids.index(moved)}")
+            same_twice = call(base + "img/" + moved)
+            check("so the URL for that picture serves the same bytes after the sort",
+                  same_twice[0] == 200 and same_twice[1][:2] == b"\xff\xd8", same_twice[0])
             # put the folder back in name order: the checks below use fixed indices
             status, _ = call(base + "api/sort", method="POST", token=manifest.get("token"),
                              body=json.dumps({"by": "name"}).encode())
@@ -448,14 +461,14 @@ def main() -> int:
 
             # The image route revalidates instead of caching for an hour: a re-export
             # has to appear on the next page turn.
-            req = urllib.request.Request(base + "img/0")
+            req = urllib.request.Request(base + "img/" + ids[0])
             with urllib.request.urlopen(req, timeout=15) as r:
                 etag = r.headers.get("ETag")
                 ctype = r.headers.get("Content-Type")
             check("img sends an ETag", bool(etag), etag)
             check("img is revalidated, not cached", "no-cache" in (r.headers.get("Cache-Control") or ""),
                   r.headers.get("Cache-Control"))
-            req = urllib.request.Request(base + "img/0")
+            req = urllib.request.Request(base + "img/" + ids[0])
             req.add_header("If-None-Match", etag or "")
             try:
                 with urllib.request.urlopen(req, timeout=15) as r2:

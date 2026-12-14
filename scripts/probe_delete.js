@@ -78,12 +78,19 @@ await send("Page.navigate", { url: URL_ });
 await sleep(3500);
 
 // Start from the documented defaults: settings persist, and a saved perPage of 9 would put
-// more cells on the page than the probe made copies for.
+// more cells on the page than the probe made copies for. The sort is the server's state, not
+// a setting, and another probe (probe_meta cycles `s`) may have left it on mtime, where the
+// fresh copies would land at the END and the page under test would be the folder's own files.
 await evaluate(`fetch('/api/settings', { method: 'POST',
   headers: { 'X-Kehys-Token': state.token },
   body: JSON.stringify({ metaScale: 0.7, minFill: 0.85, perPage: 6, hud: 'auto' }) })
+  .then(() => fetch('/api/sort', { method: 'POST',
+    headers: { 'X-Kehys-Token': state.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ by: 'name' }) }))
   .then(() => location.reload())`);
 await sleep(2500);
+const sortBack = await evaluate("state.sortBy");
+check("the probe starts on a name-sorted folder", sortBack === "name", sortBack);
 
 const before = await evaluate("({ total: state.total, files: state.names })");
 // A run that was interrupted (SIGPIPE from `| head`, a failed assertion, a crash) leaves its

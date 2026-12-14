@@ -72,15 +72,21 @@ class TriggerLock:
         self.action = None
         self.armed = False
         self.fired = False
+        self.skip = 0          # how many entries to let through before firing
 
-    def arm(self, action):
+    def arm(self, action, after=0):
+        """Run `action()` before the (after + 1)-th acquisition from now on."""
         self.action = action
         self.armed = True
+        self.skip = after
 
     def __enter__(self):
         if self.armed and not self.fired:
-            self.fired = True
-            self.action()
+            if self.skip > 0:
+                self.skip -= 1
+            else:
+                self.fired = True
+                self.action()
         self.real.acquire()
         return self
 
@@ -123,7 +129,10 @@ def main():
     lock2 = TriggerLock(state2._lock)
     state2._lock = lock2
     state2._dims[0] = (1, 1, 12345)                # stale stamp, so verify() re-measures
-    lock2.arm(lambda: state2.resort("size"))       # re-sort just before the cache write
+    # verify() now resolves the path under the lock first (H), so the re-sort has to land on
+    # the second acquisition: after the path is taken, before the result is cached. That is
+    # the window the guard is about -- a re-sort between the path and the write.
+    lock2.arm(lambda: state2.resort("size"), after=1)
     state2.verify([0])
     # resort() cleared the cache; a guarded write leaves index 0 empty, an unguarded one
     # fills it with the dimensions of the file that used to be there

@@ -298,7 +298,7 @@ const gtotal = await evaluate("state.total");
 check("the overview holds one screenful (or the whole folder)",
       gcells === Math.min(40, gtotal), `${gcells} of ${gtotal}`);
 const thumbBytes = await evaluate(
-  "fetch('/thumb/0').then(async (r) => (r.ok ? (await r.arrayBuffer()).byteLength : -1))");
+  "fetch('/thumb/' + state.ids[0]).then(async (r) => (r.ok ? (await r.arrayBuffer()).byteLength : -1))");
 check("a thumbnail is a real, small payload", thumbBytes > 500 && thumbBytes < 90000, thumbBytes);
 
 const sel0 = await evaluate("state.gridSel");

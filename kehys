@@ -35,7 +35,6 @@ import re
 import secrets
 import shlex
 import shutil
-import socket
 import sqlite3
 import stat
 import subprocess
@@ -70,12 +69,11 @@ VIDEO_EXTS = {
     ".mpeg", ".ts", ".m2ts", ".mts", ".vob", ".3gp", ".ogv", ".mpv",
 }
 
-FALLBACK_RATIO = (3, 2)  # layout placeholder when dimensions cannot be read
-
 # Chromium cannot put these in an <img> at all, so they get transcoded whatever their
 # size; serving one raw gives a blank cell with no error anywhere.
-TRANSCODE_ALWAYS = {".tif", ".tiff", ".heic", ".heif", ".jxl", ".jp2"}
+TRANSCODE_ALWAYS = {".tif", ".tiff", ".heic", ".jxl"}
 PAYLOAD_CACHE_MAX = 64   # resized images kept in RAM (LRU)
+META_CACHE_MAX = 256     # parsed metadata dicts kept in RAM (the only other per-file one)
 
 
 def natural_key(name: str):
@@ -739,7 +737,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.27"
+VERSION = "0.28"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -780,6 +778,17 @@ def file_stamp(path: str) -> str:
     except OSError:
         return "0:0"
     return f"{st.st_size}:{st.st_mtime_ns}"
+
+
+def file_id(path: str) -> str:
+    """A short, stable name for one file, used in a URL.
+
+    A URL is a cache key: the browser keeps the bytes it has for it for as long as the
+    document lives. An index is not a file -- every delete, sort or re-export moved a
+    different picture under the same /img/N -- so the id hashes the path instead and never
+    moves. A re-exported file is caught by ETag revalidation, not by a new URL.
+    """
+    return hashlib.sha1(os.fsencode(os.path.abspath(path))).hexdigest()[:16]
 
 
 def thumb_disk_key(path: str, edge: int) -> str:
@@ -836,6 +845,9 @@ def save_settings(values: dict) -> dict:
 class State:
     def __init__(self, files: list[str], opts):
         self.files = files
+        self._id_path: dict[str, str] = {}     # URL id -> file, see reindex_ids()
+        self._path_id: dict[str, str] = {}
+        self.reindex_ids()
         self.opts = opts
         # what to re-scan if the folder changes under us: the arguments, not the result
         self.source_paths = [to_path(p) for p in (getattr(opts, "paths", None) or [])]
@@ -872,6 +884,36 @@ class State:
         self.store = DimStore(os.path.join(cache_root, "kehys", "dims.sqlite"))
         self.pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="dims")
         self.httpd: ThreadingHTTPServer | None = None
+
+    def reindex_ids(self) -> None:
+        """Rebuild the id <-> path maps for the current list.
+
+        Called wherever the list moves (boot, a folder refresh, a re-sort), under the same
+        lock as the move, because /img and /thumb resolve a URL against these maps.
+        """
+        self._id_path = {}
+        self._path_id = {}
+        for p in self.files:
+            ident = file_id(p)
+            self._id_path[ident] = p
+            self._path_id[p] = ident
+
+    def path_for_id(self, ident: str) -> str | None:
+        """The file a URL's id names, or None when it names none (deleted, or never ours)."""
+        with self._lock:
+            return self._id_path.get(ident)
+
+    def path_at(self, idx: int) -> str | None:
+        """The file an index means, read under the lock; None when the index is gone.
+
+        Checking an index at the handler's door and reading the list again later are two
+        reads: a refresh between them used to turn /api/meta?i=3 into another picture, or
+        into an IndexError. The routes that still speak indices resolve the path once here.
+        """
+        with self._lock:
+            if 0 <= idx < len(self.files):
+                return self.files[idx]
+        return None
 
     def dims_range(self, start: int, count: int) -> list[list[int]]:
         """Dimensions for files[start:start+count], reading only what is unknown.
@@ -931,9 +973,9 @@ class State:
         """
         fixed: dict[int, list[int]] = {}
         for idx in idxs:
-            if not 0 <= idx < len(self.files):
+            path = self.path_at(idx)
+            if path is None:
                 continue
-            path = self.files[idx]
             try:
                 size = os.path.getsize(path)
             except OSError:
@@ -953,12 +995,19 @@ class State:
                 fixed[idx] = [w, h]
         return fixed
 
-    def meta(self, idx: int) -> dict:
-        """Everything worth showing about one image, EXIF included when present."""
+    def meta(self, idx: int) -> dict | None:
+        """Everything worth showing about one image, EXIF included when present.
+
+        None when the index names no file any more: the list moved between the request and
+        here, and inventing a panel for whatever sits at that index now would label the
+        picture on screen with the wrong file.
+        """
         with self._lock:
             if idx in self._meta:
                 return self._meta[idx]
-        path = self.files[idx]
+        path = self.path_at(idx)
+        if path is None:
+            return None
         info: dict = {"name": os.path.basename(path), "path": path}
         try:
             st = os.stat(path)
@@ -992,6 +1041,8 @@ class State:
             pass
         with self._lock:
             self._meta[idx] = info
+            while len(self._meta) > META_CACHE_MAX:      # bounded like its siblings
+                self._meta.pop(next(iter(self._meta)))
         return info
 
     def prompt(self, idx: int) -> dict:
@@ -1008,13 +1059,13 @@ class State:
             text = self._prompts.get(idx, "")
         return {"text": text, "chars": len(text)}
 
-    def payload(self, idx: int) -> tuple[bytes, str]:
+    def payload(self, path: str) -> tuple[bytes, str]:
         """Original bytes when small enough, else a cached downscale.
 
-        The downscale cache is an LRU: browsing a 2000-image folder must not end up
+        Takes the file, not an index: an index read again here could name another picture
+        by now. The downscale cache is an LRU: browsing a 2000-image folder must not end up
         holding 2000 resized copies in RAM.
         """
-        path = self.files[idx]
         ext = os.path.splitext(path)[1].lower()
         mime = MIME.get(ext, "application/octet-stream")
         max_edge = self.opts.shrink
@@ -1050,7 +1101,7 @@ class State:
                 self._cache.popitem(last=False)
         return data, mime
 
-    def thumb(self, idx: int, edge: int = 200) -> tuple[bytes, str]:
+    def thumb(self, path: str, edge: int = 200) -> tuple[bytes, str]:
         """A small square-ish JPEG for the overview grid: the full payload would be
         a megabyte per cell, and a grid of forty of those is not a viewer.
 
@@ -1059,12 +1110,12 @@ class State:
         `draft()` gives JPEGs a DCT-scaled decode and `reduce()` cuts the rest down before
         the expensive resample.
         """
-        mem_key = f"{self.files[idx]}|{file_stamp(self.files[idx])}"
+        mem_key = f"{path}|{file_stamp(path)}"
         with self._lock:
             if mem_key in self._thumbs:
                 self._thumbs.move_to_end(mem_key)
                 return self._thumbs[mem_key]
-        key = thumb_disk_key(self.files[idx], edge)
+        key = thumb_disk_key(path, edge)
         disk = os.path.join(thumbs_dir(), key[:2], key + ".img") if key else ""
         if disk:
             try:
@@ -1081,7 +1132,7 @@ class State:
                 return data, mime
         with self._thumb_slots:
             from PIL import Image, ImageOps
-            with Image.open(self.files[idx]) as im:
+            with Image.open(path) as im:
                 try:
                     im.draft("RGB", (edge * 2, edge * 2))
                 except Exception:
@@ -1153,6 +1204,7 @@ class State:
         """Re-order the folder while it is open (`s`). Everything keyed by index goes."""
         with self._lock:                       # one lock: the epoch must move with the list
             self.files = sort_files(self.files, sort_mode)
+            self.reindex_ids()                 # same files, same ids: only the order moved
             self.sort_mode = sort_mode
             self.dims_epoch += 1               # in-flight sizing passes are now stale
             # "you came in here" is a file, not an index: follow it to its new place
@@ -1216,10 +1268,11 @@ class State:
         return clean
 
     def manifest(self) -> dict:
-        """Names only: dimensions arrive lazily from /api/dims as pages need them."""
+        """Names and URL ids only: dimensions arrive lazily from /api/dims as pages need them."""
         return {
             "title": self.title,
             "files": [os.path.basename(f) for f in self.files],
+            "ids": [self._path_id.get(f, "") for f in self.files],
             "total": len(self.files),
             "gen": self.generation,
             "maxPerPage": self.opts.per_page,
@@ -1278,6 +1331,7 @@ class State:
             if files == self.files:
                 return False
             self.files = files
+            self.reindex_ids()                 # URL ids follow the list they name
             self.dims_epoch += 1               # in-flight measurements belong to old indices
             self.generation += 1
             self._dims.clear()
@@ -1340,12 +1394,14 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(url.query)
             try:
                 idx = int(q.get("i", ["-1"])[0])
-                if not 0 <= idx < len(self.state.files):
-                    raise ValueError
             except ValueError:
                 return self._send(400, b"bad index", "text/plain")
-            return self._send(200, json.dumps(self.state.meta(idx)).encode(),
-                              "application/json")
+            if idx < 0:
+                return self._send(400, b"bad index", "text/plain")
+            info = self.state.meta(idx)
+            if info is None:                       # the list moved under the request
+                return self._send(404, b"no such picture", "text/plain")
+            return self._send(200, json.dumps(info).encode(), "application/json")
         if path == "/api/settings":
             return self._send(200, json.dumps(self.state.settings_payload()).encode(),
                               "application/json")
@@ -1376,18 +1432,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
         if path.startswith("/thumb/"):
+            thumb_path = self.state.path_for_id(unquote(path[7:]))
+            if thumb_path is None:                 # deleted, or an index from an old URL
+                return self._send(404, b"no such picture", "text/plain")
             try:
-                idx = int(unquote(path[7:]))
-                if not 0 <= idx < len(self.state.files):
-                    raise ValueError
-            except ValueError:
-                return self._send(400, b"bad index", "text/plain")
-            try:
-                data, mime = self.state.thumb(idx)
+                data, mime = self.state.thumb(thumb_path)
             except Exception:
                 return self._send(404, b"no thumbnail", "text/plain")
-            # The URL is an index, and an index means a different file after `s`, so the
-            # browser must revalidate instead of trusting a ten-minute cache.
+            # The URL names the file, so the browser can keep it; the ETag decides whether
+            # the bytes behind that name changed (a re-export).
             tag = '"t%s"' % hashlib.sha1(data).hexdigest()[:16]
             if self.headers.get("If-None-Match") == tag:
                 self.send_response(304)
@@ -1397,14 +1450,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             return self._send(200, data, mime, cache="no-cache", etag=tag)
         if path.startswith("/img/"):
+            img_path = self.state.path_for_id(unquote(path[5:]))
+            if img_path is None:                   # deleted, or an index from an old URL
+                return self._send(404, b"no such picture", "text/plain")
             try:
-                idx = int(unquote(path[5:]))
-                if not 0 <= idx < len(self.state.files):
-                    raise ValueError
-            except ValueError:
-                return self._send(400, b"bad index", "text/plain")
-            try:
-                data, mime = self.state.payload(idx)
+                data, mime = self.state.payload(img_path)
             except Exception:  # undecodable file: report, don't die
                 return self._send(500, b"cannot read this image", "text/plain")
             # Revalidate rather than trust a one-hour cache: a re-exported crop must
@@ -1577,7 +1627,6 @@ PAGE = r"""<!doctype html>
                 -webkit-box-orient:vertical; }
   .cell .meta .sub { color:#c2cbd9; -webkit-line-clamp:3; margin-top:1px; }
   .cell .meta .pr { color:#dcebff; -webkit-line-clamp:40; margin-top:2px; }
-  .cell .meta .pr.empty { display:none; }
   #empty { position:fixed; inset:0; display:none; align-items:center; justify-content:center;
            color:var(--dim); font-size:14px; }
   #grid { position:fixed; inset:0; display:none; padding:14px; gap:8px;
@@ -1603,8 +1652,6 @@ PAGE = r"""<!doctype html>
   #confirm .names { margin:10px 0 12px; color:#dcebff; font-size:13px; line-height:1.5;
                     max-height:38vh; overflow:auto; word-break:break-all; }
   #confirm .keys { color:var(--dim); font-size:12px; }
-  #confirm kbd { background:#1b1e26; border:1px solid #2c313d; border-radius:4px; padding:1px 6px;
-                 font:inherit; color:#e8eef8; }
   /* The pointer is hidden, not gone: any motion brings it straight back. Only the
      pointer rests that long with nothing under it that wants a click. */
   html.nocursor, html.nocursor * { cursor:none !important; }
@@ -1613,8 +1660,8 @@ PAGE = r"""<!doctype html>
   #help table { border-collapse:collapse; font-size:14px; }
   #help td { padding:2px 14px; vertical-align:top; }
   #help td:first-child { text-align:right; color:var(--dim); white-space:nowrap; }
-  #help kbd { background:#1b1e26; border:1px solid #2c313d; border-radius:4px; padding:1px 6px;
-              font:inherit; color:#e8eef8; }
+  #help kbd, #confirm kbd { background:#1b1e26; border:1px solid #2c313d; border-radius:4px;
+                           padding:1px 6px; font:inherit; color:#e8eef8; }
 </style>
 </head>
 <body>
@@ -1707,7 +1754,7 @@ function planPages(items, W, H, gap, maxPer, minFill) {
 /* ---------------------------------------------------------------- viewer -- */
 
 const state = {
-  names: [], total: 0,          // file names; total = how many there are
+  names: [], ids: [], total: 0,  // file names and their URL ids; total = how many there are
   dims: [],                     // dims[i] = {w,h} once known, else null
   lo: 0, hi: 0,                 // contiguous window of known dimensions [lo, hi)
   pages: [], page: 0,
@@ -1719,7 +1766,7 @@ const state = {
   gen: 0,                       // the folder's generation, from /ping and /api/list
   metaCache: new Map(),
   verified: new Set(),
-  imgEpoch: 1,                  // bumping it changes every image URL, see imgUrl()
+  imgRev: 0,                    // moves only when a re-exported file was re-measured
   grid: false, gridStart: 0, gridSel: 0, gridHeldMode: "",   // the "g" overview
   sortBy: "name", help: false,
   confirm: null,                 // the delete prompt: [{idx, name}, ...] waiting for Enter
@@ -2044,10 +2091,12 @@ function moveGridSel(delta) {
   }
 }
 
-async function jumpTo(idx) {
-  closeGrid();
-  state.epoch++;
-  state.startIdx = idx;
+/* Every jump, sort and boot starts the same way: throw the loaded dimension window and the
+   page plan away and ask for a fresh chunk around the file to start on. The dance used to
+   be written out three times (jumpTo, cycleSort, the boot promise), and each copy had to
+   remember which of dims / pages / verified / epoch to reset: one helper instead, so a
+   fourth caller cannot forget one of them. The caller reflows, because it knows the anchor. */
+async function resetWindow(idx) {
   state.lo = idx;
   state.hi = idx;
   state.dims = [];
@@ -2059,6 +2108,13 @@ async function jumpTo(idx) {
     state.hi = 0;
     await ensureRange(0, 24);
   }
+}
+
+async function jumpTo(idx) {
+  closeGrid();
+  state.epoch++;
+  state.startIdx = idx;
+  await resetWindow(idx);
   reflow(idx);
 }
 
@@ -2088,6 +2144,7 @@ async function refreshManifest() {
   if (m.gen === state.gen) return; // another refresh already caught up
   state.gen = m.gen;
   state.names = m.files;
+  state.ids = m.ids || [];
   state.total = m.total || m.files.length;
   state.metaCache.clear();
   state.verified.clear();
@@ -2114,7 +2171,6 @@ async function refreshManifest() {
     return;
   }
 
-  state.imgEpoch++;                  // every index may now mean another file
   const target = found >= 0 ? found : Math.min(anchorIdx, Math.max(0, state.total - 1));
   quietPage = true;                  // the reader did not ask for this page turn
   try {
@@ -2204,8 +2260,7 @@ async function cycleSort() {
   }
   state.sortBy = next;
   state.epoch++;
-  state.imgEpoch++;                     // a sorted list means every index is another file
-  thumbWarmed.clear();                  // those indices mean other files now
+  thumbWarmed.clear();                  // the grid warms by index, and the indices moved
   let m;
   try {
     const r = await fetch("/api/list");
@@ -2219,6 +2274,7 @@ async function cycleSort() {
     return;
   }
   state.names = m.files;
+  state.ids = m.ids || [];
   state.total = m.total;
   state.startIdx = m.startIndex || 0;
   state.anchor = !!m.anchor;
@@ -2226,9 +2282,7 @@ async function cycleSort() {
   state.pages = [];
   state.verified.clear();
   state.metaCache.clear();
-  state.lo = state.startIdx;
-  state.hi = state.startIdx;
-  await ensureRange(state.startIdx, Math.max(24, state.maxPer * 4));
+  await resetWindow(state.startIdx);
   reflow(state.startIdx);
   showHint("sorted by " + next, 1200);
 }
@@ -2512,13 +2566,13 @@ function reflow(anchorIdx) {
 }
 
 function imgUrl(kind, idx) {
-  /* An image URL is an index, and an index is not a file: when a picture is deleted or a
-     re-export lands, the same URL starts meaning a different picture. The browser keeps the
-     bytes it already has for a URL inside the document, so the page went on drawing the old
-     pictures while the indices under them had moved, and a click opened the file the index
-     now meant rather than the one on screen. The epoch makes the URL name the file's
-     identity, so a refresh is a different URL and the bytes are fetched again. */
-  return `/${kind}/${idx}?e=${state.imgEpoch}`;
+  /* The URL names the file: /img/<id>, where the id hashes the path (see file_id() on the
+     server). A delete, a sort or a re-export therefore cannot move a different picture
+     under a URL the browser already has bytes for, which is what the old ?e=<epoch> could
+     not promise without bumping it at every place an index changed meaning. imgRev keeps
+     the one case the URL cannot see: the verify pass re-measured a file whose bytes
+     changed, so the page asks for that URL again. */
+  return `/${kind}/${state.ids[idx]}?r=${state.imgRev}`;
 }
 
 function render() {
@@ -2619,7 +2673,7 @@ function verifyVisible(idxs) {
           repaired++;
         }
         if (repaired) {
-          state.imgEpoch++;               // the file behind these indices changed
+          state.imgRev++;                 // same file, new bytes: ask for it again
           const anchor = state.pages[state.page] ? state.pages[state.page].start : state.startIdx;
           reflow(anchor);
         }
@@ -2880,6 +2934,7 @@ if (!location.search.includes("noclose")) {
 
 fetch("/api/list").then((r) => r.json()).then(async (m) => {
   state.names = m.files;
+  state.ids = m.ids || [];
   state.total = m.total || m.files.length;
   state.gen = m.gen || 0;
   state.dims = new Array(state.total).fill(null);
@@ -2898,20 +2953,13 @@ fetch("/api/list").then((r) => r.json()).then(async (m) => {
   }
   state.title = m.title;
   document.title = "kehys — " + m.title;
-  state.lo = state.startIdx;
-  state.hi = state.startIdx;
   showHint("←  →  page   ·   ↑ ↓ layout fill   ·   hold m + ↑ ↓ text size   ·   " +
            "m metadata (click a panel to copy the prompt)   ·   f fullscreen   ·   q quit", 7000);
   // only the first screenful is needed to paint; everything else streams in behind
-  await ensureRange(state.startIdx, Math.max(24, state.maxPer * 4));
+  await resetWindow(state.startIdx);
   if (state.wantGrid) {                  // `g` pressed before the manifest landed
     state.wantGrid = false;
     openGrid();
-  }
-  if (state.hi === state.lo) {           // nothing readable at the start: try the top
-    state.lo = 0;
-    state.hi = 0;
-    await ensureRange(0, CHUNK);
   }
 });
 </script>

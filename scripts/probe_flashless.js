@@ -48,7 +48,8 @@ const check = (label, cond, detail = "") => {
   };
   const spot = async () => JSON.parse(await ev(`JSON.stringify({
     total: state.total, pages: state.pages.length, page: state.page, gen: state.gen,
-    epoch: state.imgEpoch,
+    rev: state.imgRev,
+    srcs: [...document.querySelectorAll('.cell img')].map((i) => i.getAttribute('src')),
     cells: document.querySelectorAll('.cell').length,
     marked: document.querySelectorAll('.cell[data-probe]').length,
     hudOn: document.getElementById('hud').classList.contains('on'),
@@ -99,8 +100,10 @@ const check = (label, cond, detail = "") => {
         `${before.cells} -> ${after.cells}`);
   check("the info line never flashed at the reader", !watched.flashed,
         `flashed=${watched.flashed} over ${watched.ticks} samples`);
-  check("the image urls were left alone", after.epoch === before.epoch,
-        `${before.epoch} -> ${after.epoch}`);
+  // the URL names the file now (F), so "left alone" is the list of srcs and the revision
+  check("the image urls were left alone",
+        after.rev === before.rev && JSON.stringify(after.srcs) === JSON.stringify(before.srcs),
+        `${before.rev} -> ${after.rev} | ${JSON.stringify(before.srcs)} vs ${JSON.stringify(after.srcs)}`);
 
   // and the new picture is still reachable, because not rebuilding defers the plan
   await key("End");

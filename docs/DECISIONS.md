@@ -342,6 +342,9 @@ thumbnail warming uses the same URL so it warms the entry the grid will then ask
 epoch would be unnecessary. The test is `scripts/probe_clickstable.js`: with the epoch removed,
 the same build fails three of its five checks.
 
+**Taken in 0.28 — see §23.** The URLs now carry the file's own id, the epoch is gone, and the same
+probe passes; the control build that puts indices back in the URL fails the same three of five.
+
 ## 19. `m` is a mode with three states, not a switch with two
 
 **Decision.** `m` cycles `hover` → `every panel` → `off`. In `off` no panel appears for any
@@ -437,3 +440,62 @@ about the panels changes.
 which is a two-line change to `clamp_settings()` and the settings table — deliberately not done
 until someone wants the delay gone, because a preferences dialog inside an image viewer is how a
 viewer stops being one.
+
+## 23. A URL carries the file's own id, not an epoch
+
+**Decision.** `/img/<id>` and `/thumb/<id>` address a file by an id hashed from its path
+(`file_id()`, 16 hex characters). The manifest carries the ids beside the names, `State` keeps an
+id → path map rebuilt with the list, and the two image routes resolve the id to a path once and
+serve that path. No index appears in an image URL. `?r=<imgRev>` survives as a revision, bumped
+only when the verify pass has re-measured a file whose bytes changed — the one case a URL cannot
+see. A numeric index is simply an unknown id: 404.
+
+**Why.** §18 had already named this as its own exit clause, and 0.23's epoch had a cost that only
+showed up in maintenance: three places had to remember to bump it (refresh, sort, verify-repair),
+and the fourth one to be written would not. The id cannot be forgotten because it is not state: it
+is derived from the path. Two bugs of the same family disappear by construction — a re-exported
+file no longer needs a bumped epoch to be refetched (its ETag moves instead), and a stale screen
+can only ask for an id that is either the right file or gone. The `?e=` epoch, `state.imgEpoch`
+and its bumps are deleted, and a re-sort no longer invalidates every image URL: the pictures on
+screen keep their URLs, so the browser reuses them instead of refetching under a new epoch.
+
+**Cost.** The manifest is ~19 bytes per file larger (`ids` beside `files`: 6 KB on a 300-file
+folder, 48 KB on a 2 500-file one, read once per list change). `State` holds a second path-keyed
+dict, rebuilt whenever the list moves, under the same lock as the move. A deleted file's id is
+unknown and the route answers 404 where the epoch build would have served another picture with a
+200 — the honest answer.
+
+**Would change it if**: the ids should survive a rename of the folder or a move of the file across
+a directory boundary without invalidating cached bytes (they would then want a content hash
+rather than a path hash — which would cost a read per file at listing time, and that is the one
+thing the listing must not do). The parity proof is `scripts/test_server.py`: an id follows its
+file through a re-sort, a numeric URL is refused, and the old URL shape is a 404. The control
+build, with ids set to indices again, fails four server assertions and three of five checks in
+`scripts/probe_clickstable.js`.
+
+## 24. The tidy that followed: dead lines, one bound, one helper, one pinned read
+
+**Decision.** After the three-way study of 0.27 (complexity, measurement, field comparison), 0.28
+cut what was provably unused and nothing else: `import socket`, `FALLBACK_RATIO`, the `.heif` and
+`.jp2` entries in `TRANSCODE_ALWAYS` (neither extension is in `IMG_EXTS`), the `.pr.empty` CSS
+rule nothing emits, the duplicate `kbd` rule (merged into one selector); `_meta` is capped at 256
+like its four siblings; `jumpTo`, `cycleSort` and the boot promise share one `resetWindow(idx)`
+helper instead of three hand-written copies of the same reset; and `State.path_at()` resolves an
+index under the lock so `/api/meta`, `/api/verify` and the deleted-index paths read the list once.
+
+**Why.** The study's finding was that kehys is already lean — the cuts are small because there
+was nothing large to cut — but the three-copy reset and the unbounded `_meta` were the two places
+where the next change could go wrong silently. The dead lines matter less than their absence:
+a reader who greps for `FALLBACK_RATIO` and finds a definition but no use learns to distrust the
+file.
+
+**Cost.** Two behaviour changes, both on purpose: `/api/meta` with an index whose file has gone
+answers 404 (it used to 500 on occasion, or worse, describe another picture), and a verify pass
+whose path is resolved under the lock now races the re-sort in a different place. The interleave
+test had to be re-armed one lock acquisition later (`after=1` in `TriggerLock.arm`) to keep
+forcing the same window; with the guard removed it still fails.
+
+**Would change it if**: `_meta`'s 256 cap proved too small for a folder of mixed sources (the
+cost is one re-read of EXIF/PNG text per panel after 256 different pictures have been looked at in
+one session — measured as sub-millisecond per file on the small test set, and the panel is
+fetched on demand).
