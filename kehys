@@ -1268,19 +1268,29 @@ class State:
         return clean
 
     def manifest(self) -> dict:
-        """Names and URL ids only: dimensions arrive lazily from /api/dims as pages need them."""
+        """Names and URL ids only: dimensions arrive lazily from /api/dims as pages need them.
+
+        The two lists are built from ONE snapshot of the file list under the lock: with ids
+        beside names, reading `self.files` twice could pair a name from the old list with an
+        id from the new one (or with "", which the client would fetch as /img/ and 404).
+        """
+        with self._lock:
+            files = list(self.files)
+            ids = [self._path_id.get(f, "") for f in files]
+            total, gen, start, anchor, sort = (len(files), self.generation, self.start_index,
+                                               self.start_anchor, self.sort_mode)
         return {
             "title": self.title,
-            "files": [os.path.basename(f) for f in self.files],
-            "ids": [self._path_id.get(f, "") for f in self.files],
-            "total": len(self.files),
-            "gen": self.generation,
+            "files": [os.path.basename(f) for f in files],
+            "ids": ids,
+            "total": total,
+            "gen": gen,
             "maxPerPage": self.opts.per_page,
             "minFill": self.opts.min_fill,
-            "startIndex": self.start_index,
-            "anchor": self.start_anchor,
+            "startIndex": start,
+            "anchor": anchor,
             "token": self.token,
-            "sort": self.sort_mode,
+            "sort": sort,
             "settings": self.settings_payload(),
         }
 
