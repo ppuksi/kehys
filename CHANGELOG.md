@@ -33,12 +33,13 @@ Semantic-ish: `0.x` while the page rule can still change.
   empty list, one stale `(index, name)` refusing the whole batch, the file landing in the trash
   with a `.trashinfo` naming its old path, the list and generation moving straight away, and a
   read-only folder reporting a failure instead of losing the picture.
-- `scripts/probe_delete.js` (29 checks): the pointer hides after 1.9 s and not before, comes back
+- `scripts/probe_delete.js` (35 checks): the pointer hides after 1.9 s and not before, comes back
   on motion, stays visible over an open strip and hides again over the picture; then the prompt
   opens on `Delete` and names exactly the pictures on the page, a second `Delete` does not stack
   a second prompt, `Esc` keeps them, `Enter` trashes every one of them, the list and the hint
-  agree, and `Ctrl+Delete` goes without asking. Control build (class add removed, prompt skipped)
-  fails nine.
+  agree, and `Ctrl+Delete` goes without asking. Over the overview, `Delete` names and trashes
+  only the selected cell and leaves its neighbours. Control build (class add removed, prompt
+  skipped) fails eleven.
 - `scripts/probe_meta.js` used to press `m` blindly and expect the pinned state; with the
   three-state mode of 0.19 that only works from one of three states, so it failed 3 of 70 on a
   plain folder. It now asks until the strips are up (`pinPanels`).

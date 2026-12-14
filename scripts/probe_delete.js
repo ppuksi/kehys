@@ -150,7 +150,29 @@ const probeName = (i) => `${PREFIX}-${i}.jpg`;
 
 // Copies that sort to the very front, so the page the probe lands on is made of nothing
 // but its own files: deleting "what is on screen" must never touch the folder's own.
+// Anything a previous step left behind (a page holds fewer cells than a batch does) is
+// cleared first, or the readiness count would include the leftovers.
+function clearProbes() {
+  for (const f of fs.readdirSync(FOLDER)) {
+    if (f.startsWith(PREFIX)) fs.unlinkSync(path.join(FOLDER, f));
+  }
+}
+
+// The window's list catches up on its own keepalive, so wait for it to agree before
+// dropping the next batch.
+async function waitForNoProbes() {
+  for (let i = 0; i < 18; i += 1) {
+    await sleep(1000);
+    const n = await evaluate(
+      `state.names.filter((x) => x.startsWith(${JSON.stringify(PREFIX)})).length`);
+    if (n === 0) return true;
+  }
+  return false;
+}
+
 async function dropCopies(n) {
+  clearProbes();
+  await waitForNoProbes();
   const names = [];
   for (let i = 1; i <= n; i += 1) {
     fs.copyFileSync(path.join(FOLDER, source), path.join(FOLDER, probeName(i)));
@@ -241,20 +263,56 @@ for (let i = 0; i < 18; i += 1) {
 check("and trashes the pictures on the screen at once",
       gone2 === showing2.length, `${gone2} of ${showing2.length}`);
 
+// In the overview the selection is what Delete acts on, not the whole page behind it.
+const copies3 = await dropCopies(3);
+const landed3 = await evaluate(
+  `state.names.filter((x) => x.startsWith(${JSON.stringify(PREFIX)})).length`);
+check("a third batch of copies is on disk", landed3 === copies3.length, landed3);
+await evaluate("jumpTo(0)");
+await sleep(1200);
+await key("g", "KeyG", 71);
+await sleep(700);
+check("the overview is open with its selection on a cell", (await evaluate(
+  "state.grid && document.querySelectorAll('#grid .gcell').length > 0")) === true);
+await key("ArrowRight", "ArrowRight", 39);
+await sleep(300);
+const selName = await evaluate("state.names[state.gridSel]");
+await key("Delete", "Delete", 46);
+const listed3 = await evaluate("state.confirm ? state.confirm.map((it) => it.name) : []");
+check("over the grid, Delete names only the selected picture",
+      JSON.stringify(listed3) === JSON.stringify([selName]), JSON.stringify(listed3));
+await key("Enter", "Enter", 13);
+let gone3 = false;
+for (let i = 0; i < 18; i += 1) {
+  await sleep(600);
+  if (!fs.existsSync(path.join(FOLDER, selName))) { gone3 = true; break; }
+}
+check("and trashes just that one", gone3, selName);
+const left3 = copies3.filter((n) => n !== selName);
+check("leaving its neighbours alone",
+      left3.every((n) => fs.existsSync(path.join(FOLDER, n))), left3.join(","));
+check("and the overview is still up after the refresh",
+      (await evaluate("state.grid")) === true, await evaluate("state.grid"));
+await key("g", "KeyG", 71);
+await sleep(400);
+
 // The trash is the desktop's, not a place of kehys's own: the harness runs the server with
 // XDG_DATA_HOME set, so the deleted copies can be found there by name.
 const dataHome = process.env.KEHYS_XDG_DATA_HOME;
 if (dataHome) {
-  const all = showing.concat(showing2);
-  const trashed = all.filter((n) => fs.existsSync(path.join(dataHome, "Trash", "files", n)));
-  check("every deleted picture is recoverable from the trash", trashed.length === all.length,
-        `${trashed.length} of ${all.length}`);
+  const trashFiles = path.join(dataHome, "Trash", "files");
+  const trashed = fs.existsSync(trashFiles) ? fs.readdirSync(trashFiles) : [];
+  const all = [...new Set(showing.concat(showing2, [selName]))];
+  // a name that collided in the trash carries a ".1" suffix
+  const found = all.filter((n) => trashed.some((t) => t === n || t.startsWith(n + ".")));
+  check("every deleted picture is recoverable from the trash", found.length === all.length,
+        `${found.length} of ${all.length}`);
 } else {
   console.log("SKIP  the trash is not inspected (set KEHYS_XDG_DATA_HOME to the server's)");
 }
 
 // Clean up whatever the assertions left behind, so a failed run does not litter the folder.
-for (const name of copies.concat(copies2)) {
+for (const name of copies.concat(copies2, copies3)) {
   const p = path.join(FOLDER, name);
   if (fs.existsSync(p)) fs.unlinkSync(p);
 }
