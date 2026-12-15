@@ -7,6 +7,18 @@ One line per change. The long-form notes — every measurement, check count and 
 as written at the time — moved to [`docs/PROOFS.md`](docs/PROOFS.md) in 0.28; the reasoning
 behind each design lives in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 0.30 — 2026-12-15
+
+- Repository hygiene: the internal commission briefs are gone from `docs/` and from every
+  commit that carried them, and the audit and decision notes name their reviewers by role
+  (Reviewer A / B / C) instead of by internal reviewer name, with scratch paths written as
+  `$TMPDIR`. The tags from v0.9 to v0.29 were rewritten to match.
+- `scripts/leakscan.py` no longer matches its own source (its ssh-key pattern matched the
+  line that defined it, so a clean repo still exited 1), and it now reads an optional local
+  word list, `~/.config/kehys/leakwords.txt` (one case-sensitive regex per line), for names
+  and review vocabulary that must never appear in a public repo. The list stays outside the
+  repository: the words themselves are the leak.
+
 ## 0.29 — 2026-12-15
 
 - `--opener` can no longer become a saved preference: `/api/settings` and the manifest's
