@@ -524,24 +524,35 @@ for (const w of workspace.windowList()) {
 }
 """
 
+FULLSCREEN_JS = """// kehys: set the compositor's fullscreen state on the viewer window
+// `f` uses the DOM fullscreen API, but F11 (the browser's own fullscreen) lives in the
+// window manager: the page can neither see nor leave it, and Escape does nothing there.
+const caption = %(caption)s;
+const on = %(on)s;
+for (const w of workspace.windowList()) {
+  const cap = w.caption || "";
+  if ((cap === caption || cap.indexOf(caption + " - ") === 0) && !!w.fullScreen !== on) {
+    w.fullScreen = on;
+    print("kehys fullscreen " + on + " " + cap);
+  }
+}
+"""
 
-def raise_window(needle: str, delay: float = 1.3) -> None:
-    """Wayland gives no xdotool; drive KWin's scripting interface instead.
 
-    One script, loaded once and unloaded after it runs: the earlier retry loop loaded
-    the same script four times and left every instance alive for the session.
-    """
+def _run_kwin_script(source: str, tag: str) -> None:
+    """Load one throwaway KWin script, run it, unload it. Wayland gives no synthetic keys,
+    so the compositor's scripting interface is the only way to touch a window's state."""
     if not os.environ.get("WAYLAND_DISPLAY") or not shutil.which("qdbus6"):
         return
-    path = os.path.join(tempfile.gettempdir(), f"kehys-raise-{os.getpid()}.js")
+    path = os.path.join(tempfile.gettempdir(),
+                        f"kehys-{tag}-{os.getpid()}-{threading.get_ident()}.js")
     try:
         with open(path, "w") as fh:
-            fh.write(RAISE_JS % {"needle": json.dumps(needle.lower())})
+            fh.write(source)
     except OSError:
         return
     dbus = ["qdbus6", "org.kde.KWin", "/Scripting"]
     try:
-        time.sleep(delay)               # let the viewer map its window first
         out = subprocess.run(dbus + ["org.kde.kwin.Scripting.loadScript", path],
                              capture_output=True, text=True, timeout=5)
         script_id = (out.stdout or "").strip()
@@ -558,6 +569,25 @@ def raise_window(needle: str, delay: float = 1.3) -> None:
             os.unlink(path)
         except OSError:
             pass
+
+
+def set_window_fullscreen(caption: str, on: bool) -> None:
+    """Leave (or enter) the window-manager fullscreen for the window named by its caption."""
+    _run_kwin_script(FULLSCREEN_JS % {"caption": json.dumps(caption),
+                                      "on": "true" if on else "false"},
+                     "fullscreen")
+
+
+def raise_window(needle: str, delay: float = 1.3) -> None:
+    """Wayland gives no xdotool; drive KWin's scripting interface instead.
+
+    One script, loaded once and unloaded after it runs: the earlier retry loop loaded
+    the same script four times and left every instance alive for the session.
+    """
+    if not os.environ.get("WAYLAND_DISPLAY") or not shutil.which("qdbus6"):
+        return
+    time.sleep(delay)                   # let the viewer map its window first
+    _run_kwin_script(RAISE_JS % {"needle": json.dumps(needle.lower())}, "raise")
 
 
 # --------------------------------------------------------------------------- #
@@ -737,7 +767,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.30"
+VERSION = "0.31"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -1549,6 +1579,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, b"bad delete list", "text/plain")
             code, payload = self.state.delete(wanted)
             return self._send(code, json.dumps(payload).encode(), "application/json")
+        if path == "/api/fullscreen":
+            if not self._authorised(url):
+                return self._send(403, b"bad token", "text/plain")
+            try:
+                incoming = json.loads(body or b"{}")
+                if not isinstance(incoming, dict) or not isinstance(incoming.get("on"), bool):
+                    raise ValueError
+            except ValueError:
+                return self._send(400, b"bad fullscreen request", "text/plain")
+            on = incoming["on"]
+            # The window-manager fullscreen (F11) is invisible to the DOM: only the
+            # compositor can clear it. The viewer window is named by its caption.
+            caption = f"kehys — {self.state.title}"
+            threading.Thread(target=set_window_fullscreen, args=(caption, on),
+                             daemon=True).start()
+            return self._send(200, json.dumps({"fullscreen": on}).encode(),
+                              "application/json")
         if path in ("/quit", "/close"):
             if not self._authorised(url):
                 return self._send(403, b"bad token", "text/plain")
@@ -2036,12 +2083,18 @@ function renderGrid() {
 const thumbWarmed = new Set();
 let warmTimer = 0;
 
-function prefetchThumbs(from) {
+// `blocks` consecutive blocks starting at the block that holds `from`, all through one
+// queue with two fetches in flight.
+function prefetchThumbs(from, blocks = 1) {
   const queue = [];
-  const start = Math.max(0, Math.floor(from / GRID_N) * GRID_N);
-  const end = Math.min(start + GRID_N, state.total);
-  for (let i = start; i < end; i++) {
-    if (!thumbWarmed.has(i)) queue.push(i);
+  const firstBlock = Math.max(0, Math.floor(from / GRID_N) * GRID_N);
+  for (let b = 0; b < blocks; b++) {
+    const start = firstBlock + b * GRID_N;
+    if (start >= state.total) break;
+    const end = Math.min(start + GRID_N, state.total);
+    for (let i = start; i < end; i++) {
+      if (!thumbWarmed.has(i)) queue.push(i);
+    }
   }
   let active = 0;
   const pump = () => {
@@ -2056,6 +2109,27 @@ function prefetchThumbs(from) {
     }
   };
   pump();
+}
+
+/* While the reader is looking at pictures the overview is one key away, and it used to
+   fetch its thumbnails only when it opened: forty requests and a visible pop-in. Warm the
+   block `g` will show, and the one after it, in the background. Debounced by page (a fast
+   page turn must not queue work for a page nobody stopped on) and skipped while the grid
+   is up, because renderGrid warms its own neighbours. */
+const GRID_WARM_MS = 600;
+let gridWarmTimer = 0, gridWarmTarget = -1;
+
+function warmGridFor(startIdx) {
+  if (startIdx === gridWarmTarget && gridWarmTimer) return;   // already waiting for this page
+  gridWarmTarget = startIdx;
+  clearTimeout(gridWarmTimer);
+  gridWarmTimer = setTimeout(() => {
+    gridWarmTimer = 0;
+    if (state.grid) return;
+    const pg = state.pages[state.page];
+    if (!pg || pg.start !== gridWarmTarget) return;
+    prefetchThumbs(gridBlock(pg.start), 2);
+  }, GRID_WARM_MS);
 }
 
 function openGrid() {
@@ -2088,6 +2162,7 @@ function closeGrid() {
     state.gridHeldMode = "";
     applyMetaMode(mode);
   }
+  rearmCursorRest();                    // Esc no longer wakes the pointer, so close it quietly
 }
 
 function moveGridSel(delta) {
@@ -2108,7 +2183,9 @@ function moveGridSel(delta) {
    page plan away and ask for a fresh chunk around the file to start on. The dance used to
    be written out three times (jumpTo, cycleSort, the boot promise), and each copy had to
    remember which of dims / pages / verified / epoch to reset: one helper instead, so a
-   fourth caller cannot forget one of them. The caller reflows, because it knows the anchor. */
+   fourth caller cannot forget one of them. The caller reflows, because it knows the anchor.
+   Only an ORDER change (a sort, a refresh, the boot) needs this; a plain jump re-anchors
+   with anchorWindow() and keeps every dimension already measured. */
 async function resetWindow(idx, fallback = 24) {
   state.lo = idx;
   state.hi = idx;
@@ -2123,11 +2200,58 @@ async function resetWindow(idx, fallback = 24) {
   }
 }
 
+/* Move the loaded window to `idx` without throwing away what is already measured: dims are
+   keyed by absolute index and the order did not change, so every known entry stays valid.
+   Only the contiguous window the page plan is built from re-anchors here; the background
+   sweep refills the gaps on both sides of it. Throwing the window away (what Home/End and
+   jumpTo used to do) restarted the sweep every time and left the reader one page from an
+   empty view at the end of a list. */
+async function anchorWindow(idx, span = Math.max(24, state.maxPer * 4)) {
+  const prev = { lo: state.lo, hi: state.hi, pages: state.pages };
+  state.lo = idx;
+  state.hi = idx;
+  state.pages = [];
+  await ensureRange(idx, span);
+  if (state.hi === state.lo) {          // nothing readable there: fall back to the top
+    state.lo = 0;
+    state.hi = 0;
+    await ensureRange(0, CHUNK);
+  }
+  if (!state.pages.length) {
+    /* The dims request failed (or the folder is empty): put the window the reader was on
+       back, so a Home/End that could not be answered does not leave `pages` empty. The
+       caller says so instead of silently doing nothing. */
+    state.lo = prev.lo;
+    state.hi = prev.hi;
+    state.pages = prev.pages;
+    return false;
+  }
+  return true;
+}
+
 async function jumpTo(idx) {
   closeGrid();
+  state.startIdx = idx;
+  if (idx < state.lo || idx >= state.hi || !state.dims[idx]) {
+    if (!(await anchorWindow(idx))) {
+      showHint("could not load that picture", 1800);
+      return;
+    }
+  }
+  reflow(idx);
+}
+
+/* The list itself changed (a picture landed or left): indices mean other files now, so
+   nothing index-keyed may be kept and the in-flight answers are about the old order. */
+async function jumpFresh(idx) {
   state.epoch++;
   state.startIdx = idx;
-  await resetWindow(idx);
+  state.dims = [];
+  state.pages = [];
+  state.verified.clear();
+  state.metaCache.clear();
+  thumbWarmed.clear();
+  await anchorWindow(idx, CHUNK);
   reflow(idx);
 }
 
@@ -2187,7 +2311,7 @@ async function refreshManifest() {
   const target = found >= 0 ? found : Math.min(anchorIdx, Math.max(0, state.total - 1));
   quietPage = true;                  // the reader did not ask for this page turn
   try {
-    await jumpTo(target);
+    await jumpFresh(target);
     if (wasGrid) openGrid();
   } finally {
     quietPage = false;
@@ -2216,7 +2340,7 @@ const KEY_SHEET = [
   ["Ctrl Del", "the same, without asking"],
   ["g", "overview grid of the folder"],
   ["Enter", "grid: open the selected picture"],
-  ["Esc", "close the grid, leave fullscreen"],
+  ["Esc", "close the grid or the sheet; then leave fullscreen"],
   ["s", "sort: name → mtime → size"],
   ["h", "info line: auto / always / never"],
   ["f  Esc", "fullscreen on / off"],
@@ -2234,7 +2358,7 @@ function renderHelp() {
 
 function toggleHelp() {
   state.help = !state.help;
-  if (state.help) { renderHelp(); wakeCursor(); }
+  if (state.help) { renderHelp(); wakeCursor(); } else rearmCursorRest();
   document.getElementById("help").classList.toggle("on", state.help);
 }
 
@@ -2339,12 +2463,12 @@ function askDelete(items) {
     `<kbd>Esc</kbd> keep them &nbsp;·&nbsp; <kbd>Ctrl</kbd>+<kbd>Del</kbd> next time ` +
     `without asking</div>`;
   document.getElementById("confirm").classList.add("on");
-  wakeCursor();
 }
 
 function closeConfirm() {
   state.confirm = null;
   document.getElementById("confirm").classList.remove("on");
+  rearmCursorRest();                    // the prompt suspended the rest; ask again now
 }
 
 async function doDelete(items) {
@@ -2401,9 +2525,11 @@ function deleteActive(skipPrompt) {
    ------------------------------------------------------------------------ */
 
 const CURSOR_IDLE_MS = 2000;
-// keys that only turn or re-lay the page: they have nothing for the pointer to do
+// keys that only turn or re-lay the page — or open a prompt the keyboard answers: they have
+// nothing for the pointer to do, so a parked pointer stays parked (Delete used to flash it)
 const CURSOR_QUIET = new Set(["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown", " ",
                               "PageDown", "PageUp", "Home", "End", "n", "p",
+                              "Delete", "Del", "Escape",
                               "[", "]", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
 let ptrX = -1, ptrY = -1;
 let cursorTimer = 0;
@@ -2418,6 +2544,14 @@ function cursorRest() {
 
 function wakeCursor() {
   document.documentElement.classList.remove("nocursor");
+  clearTimeout(cursorTimer);
+  cursorTimer = setTimeout(cursorRest, CURSOR_IDLE_MS);
+}
+
+/* Re-arm the idle rest without waking the pointer. Every overlay that showed the pointer
+   (grid, key sheet, delete prompt) suspends cursorRest while it is up, so its timer fires
+   and returns; closing the overlay has to ask again or the pointer stays on the pictures. */
+function rearmCursorRest() {
   clearTimeout(cursorTimer);
   cursorTimer = setTimeout(cursorRest, CURSOR_IDLE_MS);
 }
@@ -2537,13 +2671,20 @@ function grow() {
 }
 
 function prefetch() {
-  if (state.hi >= state.total) return;
   const pg = state.pages[state.page];
-  // Keep sizing ahead of the reader: near the page it is about never showing a
-  // "preparing" hint, further out it is the background sweep that eventually
-  // gives the real page count. Capped so a huge folder cannot run away.
-  const ahead = pg ? state.hi - (pg.start + pg.n) : 0;
-  if (ahead < SWEEP_MAX) ensureRange(state.hi, CHUNK);
+  // Keep sizing ahead of the reader in BOTH directions: near the page it is about never
+  // showing a "preparing" hint, further out it is the background sweep that eventually
+  // gives the real page count. The backward half matters after End or a grid jump: without
+  // it, stepping back from the end of the list re-fetched chunk by chunk and landed on an
+  // empty view. Capped so a huge folder cannot run away.
+  if (state.hi < state.total) {
+    const ahead = pg ? state.hi - (pg.start + pg.n) : 0;
+    if (ahead < SWEEP_MAX) ensureRange(state.hi, CHUNK);
+  }
+  if (state.lo > 0) {
+    const behind = pg ? pg.start - state.lo : 0;
+    if (behind < SWEEP_MAX) ensureRange(Math.max(0, state.lo - CHUNK), CHUNK);
+  }
 }
 
 function hudHtml(pg) {
@@ -2567,12 +2708,27 @@ function reflow(anchorIdx) {
   // every window resize jump the reader forward.
   const anchor = anchorIdx ?? (state.pages[state.page]
     ? state.pages[state.page].start : state.startIdx);
-  const pages = planPages(knownItems(), state.W, state.H, state.gap,
-                          state.maxPer, state.minFill);
+  const items = knownItems();
+  /* Plan the part before the anchor and the part from it separately, so the anchor file
+     is the TOP of its page. A window that grows behind the reader (the backward sweep)
+     otherwise re-partitions the page they are on and shifts the pictures under them;
+     the anchor used to be only "a file the page contains". */
+  const cut = anchor > from && anchor < from + items.length ? anchor - from : -1;
+  let pages;
+  if (cut > 0) {
+    const head = planPages(items.slice(0, cut), state.W, state.H, state.gap,
+                           state.maxPer, state.minFill);
+    const tail = planPages(items.slice(cut), state.W, state.H, state.gap,
+                           state.maxPer, state.minFill);
+    for (const pg of tail) pg.start += cut;
+    pages = head.concat(tail);
+  } else {
+    pages = planPages(items, state.W, state.H, state.gap, state.maxPer, state.minFill);
+  }
   for (const pg of pages) pg.start += from;       // absolute file index
   state.pages = pages;
   if (!pages.length) return render();
-  let p = pages.findIndex((pg) => anchor < pg.start + pg.n);
+  let p = pages.findIndex((pg) => anchor >= pg.start && anchor < pg.start + pg.n);
   if (p < 0) p = anchor < pages[0].start ? 0 : pages.length - 1;
   state.page = p;
   render();
@@ -2655,6 +2811,8 @@ function render() {
     });
   }
   verifyVisible(shownIdxs);
+  prefetch();                           // keep the window growing on both sides, every render
+  warmGridFor(pg.start);                // the overview's thumbnails, before `g` is pressed
   if (!quietPage) flash();
 }
 
@@ -2731,22 +2889,23 @@ function go(delta) {
 
 // Home and End are absolute, so they have to move the loaded window, not just the page
 // pointer: after a grid jump the window can be a single image in the middle of the folder.
+// They re-anchor the window and keep every dimension already measured — the old versions
+// threw the whole window away (epoch bump, empty dims, 24 files re-fetched), so hitting End
+// on a folder that was still sizing restarted the sweep and the way back began with an
+// empty view.
 async function first() {
   if (state.lo > 0 && !state.jumping) {
     state.jumping = true;
     try {
-      state.epoch++;
-      state.lo = 0;
-      state.hi = 0;
-      state.dims = [];
-      state.pages = [];
-      await ensureRange(0, Math.max(24, state.maxPer * 4));
-      reflow(0);
+      if (!(await anchorWindow(0))) {
+        showHint("could not load the first images", 1800);
+        return;
+      }
     } finally {
       state.jumping = false;
     }
-    return;
   }
+  if (!state.pages.length) return;
   state.page = 0;
   render();
 }
@@ -2755,21 +2914,16 @@ async function last() {
   if (state.hi < state.total && !state.jumping) {
     state.jumping = true;
     try {
-      state.epoch++;
       const from = Math.max(0, state.total - Math.max(24, state.maxPer * 4));
-      state.lo = from;
-      state.hi = from;
-      state.dims = [];
-      state.pages = [];
-      await ensureRange(from, state.total - from);
-      reflow(from);
+      if (!(await anchorWindow(from, state.total - from))) {
+        showHint("could not load the last images", 1800);
+        return;
+      }
     } finally {
       state.jumping = false;
     }
-    state.page = Math.max(0, state.pages.length - 1);
-    render();
-    return;
   }
+  if (!state.pages.length) return;
   state.page = state.pages.length - 1;
   render();
 }
@@ -2783,9 +2937,41 @@ async function quit() {
     '<div style="color:#8b8b92;font:13px system-ui;padding:24px">kehys closed. You can shut this tab.</div>'; }, 120);
 }
 
+function windowFullscreenNow() {
+  // Chrome's F11 fullscreen is the window manager's state, not the DOM's: the page sees it
+  // only as a window whose outer bounds AND viewport are the screen's size. Both are checked:
+  // a maximized window on a desktop with a panel covers only the work area (its outer height
+  // is short of the screen), and a window maximized on a larger secondary monitor would
+  // otherwise read as fullscreen.
+  return window.outerWidth >= screen.width && window.outerHeight >= screen.height
+      && window.innerWidth >= screen.width && window.innerHeight >= screen.height;
+}
+
+function askWindowFullscreen(on) {
+  if (!state.token) return;
+  fetch("/api/fullscreen", {
+    method: "POST",
+    headers: { "X-Kehys-Token": state.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ on: on }),
+  }).catch(() => {});
+}
+
+/* Leave EVERY kind of fullscreen. `f` uses the DOM API, but F11 (the way in he actually
+   uses) belongs to the window manager: document.exitFullscreen() is a no-op there and
+   Escape did nothing. Ask the server, which clears the KWin window state. Both are called,
+   so a window that entered DOM fullscreen while F11 was on still comes all the way out. */
+function leaveFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  askWindowFullscreen(false);
+}
+
 function toggleFullscreen() {
-  if (document.fullscreenElement) document.exitFullscreen();
-  else document.documentElement.requestFullscreen().catch(() => {});
+  if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }
+  if (windowFullscreenNow()) { leaveFullscreen(); return; }
+  document.documentElement.requestFullscreen().catch(() => {
+    // A browser that refuses the DOM API still gets the compositor's fullscreen.
+    askWindowFullscreen(true);
+  });
 }
 
 let mHeld = false;
@@ -2860,6 +3046,12 @@ window.addEventListener("keydown", (e) => {
   } else if (k === "Home") { e.preventDefault(); first(); }
   else if (k === "End") { e.preventDefault(); last(); }
   else if (k === "f") { e.preventDefault(); toggleFullscreen(); }
+  else if (k === "Escape") {
+    e.preventDefault();
+    // Esc leaves both kinds of fullscreen: the DOM one `f` enters and the window
+    // manager's (F11), which the page has to ask the server to clear.
+    leaveFullscreen();
+  }
   else if (k === "i") { e.preventDefault(); flash(); }
   else if (k === "z") { state.pixel = !state.pixel; render(); }
   else if (k === "q") { e.preventDefault(); if (state.token) quit(); }

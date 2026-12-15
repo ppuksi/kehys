@@ -542,3 +542,99 @@ check asserts `opener == ""`: with the old field that check fails.
 
 **Would change it if**: the settings API grows a way to set an opener for one run only (a query
 parameter), at which point the effective value could be reported separately and honestly.
+
+## 26. Fullscreen has two owners, so Escape has to reach both
+
+**Decision.** `POST /api/fullscreen` takes `{"on": true|false}` (token-gated like `/api/delete`)
+and sets KWin's `fullScreen` property on the window whose caption is `kehys — <folder>` through
+KWin's scripting interface — the same mechanism `raise_window()` already uses for the external
+viewer. The page leaves both kinds on `Esc`: `document.exitFullscreen()` when there is a DOM
+fullscreen, and the server request in every case. `f` is a toggle over both: DOM fullscreen → out;
+a viewport as big as the screen (`innerWidth/Height >= screen`) → out through the server;
+otherwise `requestFullscreen()`, whose `catch` asks the server for compositor fullscreen.
+
+**Why.** `f` enters DOM fullscreen (`requestFullscreen`), but the fullscreen the user actually
+uses is F11's, which is the window manager's state: `document.fullscreenElement` is null, `Esc`
+does nothing (measured on a live Wayland session: `innerWidth` stayed 1920x1080 after Escape, and
+KWin's `w.fullScreen = false` brought the 1000x700 window back), and `requestFullscreen()` only
+works with the document focused — which is why `f` "did not always work" when a script or another
+window had the focus. The DOM simply offers no API to leave or even detect the compositor's
+fullscreen, so the page has to ask the one process that can: the server, which is on the same
+machine and already owns the KWin glue. The `windowFullscreenNow()` test is the only signal the
+page has; it is exact for a window that covers the screen and is used only as the `f` direction,
+never as a gate on `Esc` (which always asks).
+
+**Cost.** One new mutating route and one thread per request; qdbus loading/starting/unloading a
+three-line script takes tens of milliseconds and is only paid on an `Esc`/`f` press. The caption
+is matched exactly (`kehys — <title>`) or as a decorated prefix (`kehys — <title> - <browser>`),
+so a window that is a tab rather than `--app` still answers, while a folder named `f30` cannot
+match the window of `f300`; two viewer windows on the same folder both respond. `Esc` on a
+non-fullscreen window sends a request that changes nothing. No KWin (or no
+`WAYLAND_DISPLAY`/`qdbus6`) means the helper returns silently and `Esc` still does the DOM exit.
+
+**The `f` direction needs the window size, and that is a heuristic.** `windowFullscreenNow()`
+asks for `outerWidth/Height >= screen` AND `innerWidth/Height >= screen`: a maximized window on a
+desktop with a panel fails the outer test, and a window maximized on a larger secondary monitor
+fails the inner one. It decides only which way `f` goes; `Esc` never consults it.
+
+**Would change it if**: kehys ran on a desktop where no scripting interface can touch a window's
+fullscreen state, at which point `f` would be the only honest path and `Esc` would have to say so.
+
+## 27. The loaded window is kept, and it grows on both sides
+
+**Decision.** A jump (`jumpTo`, `Home`, `End`) re-anchors the dimension window with
+`anchorWindow()` and keeps every measurement already taken: dims are keyed by absolute index and
+the order has not changed. Only `refreshManifest` (pictures landed or left) and `cycleSort` use a
+reset (`jumpFresh` / `resetWindow`) that drops index-keyed state and bumps the epoch. The
+background sweep runs in **both** directions (`prefetch()`: forward while
+`hi - (page.start+n) < SWEEP_MAX`, backward while `page.start - lo < SWEEP_MAX`) and is re-asked
+on every `render()`. `reflow()` plans `[lo, anchor)` and `[anchor, hi)` as two separate runs so
+the anchor file is the top of its page.
+
+**Why.** Hitting `End` used to bump the epoch, clear `dims` and `pages` and re-fetch 24 files
+from `total - 24`; with a forward-only sweep the way back from the end then began with "preparing
+the previous images…" on an empty view, and the sizing process visibly restarted. Keeping the
+measurements costs nothing (they are valid for that order) and the backward sweep is the buffer
+he asked for. The split plan is what keeps the "no twitch" promise (§20, §17) true with a window
+that grows behind the reader: planning from `lo` alone picks page boundaries relative to `lo`, so
+a chunk landing left of the page re-partitions the page they are on and shifts its pictures; with
+the anchor as a page boundary the visible page stays put and only the pages before it are planned
+from `lo` (they are re-planned when the reader pages back into them, which is when it matters).
+
+**Cost.** Two `planPages()` runs per reflow instead of one (the area is the same); the backward
+sweep adds up to `SWEEP_MAX` dims behind the page on large folders, which the server answers from
+its sqlite cache in a chunk of 64 at a time; the page count before the current page can change
+while the head is still being sized. 4 600 images: the sweep stops short of the end, `End` lands
+on the last page with every measurement kept, and the window settles to `[0, total)` — the old
+build lost its window on the same fixture (`probe_buffer.js`: 15 PASS / 6 FAIL on the old binary).
+
+`anchorWindow()` returns `false` when no dims landed (a failed request: the page restores the
+window it cleared and the caller says "could not load the last images" instead of dropping the
+keypress on an empty plan).
+
+**Would change it if**: a folder's dimension requests were expensive per call rather than per
+file (the sweep assumes a chunk of 64 is as cheap as one stat).
+
+## 28. A key that opens a keyboard-answered prompt does not wake the pointer
+
+**Decision.** `Delete`, `Del` and `Escape` join `CURSOR_QUIET`; `askDelete()` no longer calls
+`wakeCursor()`. `closeConfirm()` re-arms the two-second rest timer instead.
+
+**Why.** Pressing `Delete` flashed the hidden pointer back over the picture although the prompt
+is answered by `Enter`/`Esc` and has nothing to point at (reported as "clicking delete brings up
+the mouse cursor"). `Esc` was in the same class — it closes the prompt or leaves fullscreen and
+never has a mouse target. Because `cursorRest()` refuses to hide while
+`state.confirm` is set, the timer that ran during the prompt had already fired and returned, so
+closing the prompt now re-arms it: a pointer that was visible before the prompt still goes away
+after its two seconds.
+
+**Cost.** Nothing is woken by Delete any more; a pointer that was already visible stays visible
+until the rest period, which is the same behaviour as the arrow keys (§22). `probe_delete.js`
+checks both halves (`Delete` opens the prompt with the parked pointer still hidden; `Esc` closes
+it and it is still hidden).
+
+**Every overlay that showed the pointer has to park it again.** While the overview, the key
+sheet or the prompt is up, `cursorRest()` returns early, so the rest timer that `wakeCursor()`
+armed has fired and returned by the time the overlay closes. `rearmCursorRest()` is called from
+`closeConfirm()`, `closeGrid()` and the closing branch of `toggleHelp()`. Without it, `Esc` in
+the overview — quiet since this version — left the pointer sitting on the pictures.

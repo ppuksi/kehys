@@ -5,6 +5,76 @@ were added, what was tried and rejected. It lived in `CHANGELOG.md` until 0.28 m
 the changelog could be one line per change. Version numbers, dates and emphasis are as written
 then. `CHANGELOG.md` is the summary; `docs/DECISIONS.md` is the why.
 
+## 0.31 — 2026-12-15
+
+**Fixed**
+- `Esc` left only the DOM fullscreen `f` enters; the F11 fullscreen the reader actually uses is
+  the window manager's state, so `Esc` did nothing (measured: `innerWidth` stayed 1920x1080
+  after Escape; KWin's `w.fullScreen = false` restored the 1000x700 window). And `f` "did not
+  always work" because `requestFullscreen()` needs the document focused. Fullscreen has two
+  owners now (`docs/DECISIONS.md` §26): `POST /api/fullscreen` (token-gated) runs a three-line
+  KWin script on the window captioned `kehys — <folder>`, `Esc` leaves the DOM fullscreen and
+  posts `{on:false}`, and `f` toggles whichever kind is on with a compositor fallback in the
+  `requestFullscreen` catch.
+- The overview fetched its 40 thumbnails only when `g` was pressed. `render()` now schedules
+  `warmGridFor(pg.start)` (600 ms, skipped while the grid is up, debounced by page) which warms
+  the block `g` will show and the one after it, two at a time. On the 300-image fixture the
+  block is fully warmed before `g` is pressed and opening the grid adds no request for it.
+- `End` threw the loaded window away (`epoch++`, `dims = []`, `pages = []`, 24 files re-fetched)
+  and the sweep only ever ran forward, so hitting the end restarted the sizing and the way back
+  began on "preparing the previous images…". The jumps now keep every measurement
+  (`anchorWindow`), the sweep fills both sides, `render()` re-asks for it, and `reflow` plans
+  the range before the anchor and from it separately so a chunk landing behind the reader does
+  not re-partition their page. Measured on 4 600 images: `End` keeps every dimension it had
+  measured (old build: down to 24), `lo` falls from 4 320 to 0 behind the read, stepping back is
+  a page turn with no hint, and `End` again is a no-op.
+- `Delete` woke the parked pointer (it was not in `CURSOR_QUIET` and `askDelete` called
+  `wakeCursor`). `Delete`, `Del` and `Escape` are quiet now and `closeConfirm` re-arms the rest
+  — and so do `closeGrid` and the closing branch of `toggleHelp`, because while an overlay is up
+  `cursorRest()` refuses to hide and its timer has already fired.
+
+**An independent review of this change set (Reviewer A)** returned GO WITH NAMED ITEMS: the four
+fixes survived tracing; four follow-ups were fixed before the release — Esc stranding the visible
+pointer after closing the grid or the sheet (the `rearmCursorRest` above), Home/End silently
+no-op'ing when the dims fetch fails (`anchorWindow` now returns false, restores the window and
+the caller shows a hint), `f`'s screen-size test false-positiving on a maximized window on a
+second monitor (it now also asks for `outerWidth/Height >= screen`), and the KWin caption match
+being exact (it also accepts the decorated `kehys — <folder> - <browser>` form). Its
+pre-existing notes (the untouched-refresh dims window, a dims gap stalling `grow`, a grid click
+during an in-flight refresh) are recorded as known, not introduced here.
+
+**Tests**
+- `scripts/probe_buffer.js` (15 checks): needs a folder over `SWEEP_MAX` (4 096), so
+  `mktest.py DIR --many 4600`. Negative control on the 0.30 binary: 6 FAIL ("End keeps every
+  dimension it had already measured 1 176 -> 24", "the background sweep fills behind the end too
+  lo=4576 total=4600", "the sweep settles with both ends loaded", "Home keeps the measured
+  dimensions too 1 176 -> 24", "and it does not restart the sizing", "End on a failed fetch says
+  so instead of silently doing nothing"). The last stage blocks `*/api/dims*` with
+  `Network.setBlockedURLs` and checks the hint and that the old plan is untouched.
+- `scripts/probe_fullscreen.js` (10 checks): a REAL browser window (headless cannot enter DOM
+  fullscreen):
+  `google-chrome --app="http://127.0.0.1:PORT/?noclose" --user-data-dir=$TMPDIR/fs/profile --no-first-run --remote-debugging-port=9334`.
+  Its first cut clicked an image for the activation and opened Gwenview — it clicks the stage
+  background at (2, 2) instead, focuses the window through KWin first (a real key event would not
+  be needed, but the document must have focus), and calls the shipped `toggleFullscreen()`
+  through `evaluate` because a synthetic key event carries no user activation.
+- `test_server.py` (100): GET `/api/fullscreen` 404, POST without token 403, POST without a
+  boolean 400, POST `{"on": false}` 200.
+- `probe_delete.js` (46): four cursor checks — the pointer parks over the picture, `Delete`
+  opens the prompt and it stays hidden, `Escape` closes it and it stays hidden.
+- `probe_gridblocks.js` (19): the first block is warmed before `g`, opening the grid does not
+  re-request it, a jump to a new page warms that page's block too, and the pointer parks again
+  after `Esc` closes the overview or the key sheet. Control on 0.30: the two pre-warm checks
+  fail (0 warmed).
+- `probe_metahold.js` now resets the saved settings (metaScale 0.7, minFill 0.85, perPage 6, hud
+  auto) before it starts: a previous run's ArrowUp had raised the fill and left the page with two
+  cells, and its `centre(2)` was null.
+- Fixture lessons learned the hard way: `probe_refresh` needs at most 8 files (its name-list
+  check reads `names.slice(0, 8)` and the renamed `zz_…` file sorts last), `probe_metahold`
+  needs pages with at least three cells (its `centre(2)` is null on a two-cell page), and
+  `probe_clickstable` needs all six plates on ONE page — 600x500 (aspect 1.2 gives six cells),
+  not squares (two per page).
+
 ## 0.27 — 2026-12-14
 
 **Fixed**

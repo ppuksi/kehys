@@ -67,6 +67,13 @@ const check = (label, cond, detail = "") => {
     { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
   await send("Page.navigate", { url: VIEWER });
   await sleep(4000);
+  // Settings persist: start from the defaults, or a previous run's layout fill leaves the
+  // page with fewer cells than the probe's centre(2) needs.
+  await ev(`fetch('/api/settings', { method: 'POST',
+    headers: { 'X-Kehys-Token': state.token },
+    body: JSON.stringify({ metaScale: 0.7, minFill: 0.85, perPage: 6, hud: 'auto' }) })
+    .then(() => location.reload())`);
+  await sleep(2500);
   console.log("start:", JSON.stringify(await panels()));
 
   // hover: one panel at a time

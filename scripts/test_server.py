@@ -604,6 +604,19 @@ def main() -> int:
             check("GET /quit is gone", status == 404, status)
             status, _ = call(base + "open/0")
             check("GET /open is gone", status == 404, status)
+            status, _ = call(base + "api/fullscreen")
+            check("GET /api/fullscreen is gone", status == 404, status)
+            status, _ = call(base + "api/fullscreen", method="POST",
+                             body=json.dumps({"on": False}).encode())
+            check("POST /api/fullscreen without a token is refused", status == 403, status)
+            status, _ = call(base + "api/fullscreen", method="POST",
+                             token=manifest.get("token"), body=b"{}")
+            check("POST /api/fullscreen wants a boolean", status == 400, status)
+            status, body = call(base + "api/fullscreen", method="POST",
+                                token=manifest.get("token"),
+                                body=json.dumps({"on": False}).encode())
+            check("POST /api/fullscreen with a token is accepted",
+                  status == 200 and json.loads(body).get("fullscreen") is False, body[:120])
             status, _ = call(base + "quit", method="POST")
             check("POST /quit without a token is refused", status == 403, status)
             status, _ = call(base + "open/0", method="POST")

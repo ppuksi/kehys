@@ -7,6 +7,40 @@ One line per change. The long-form notes — every measurement, check count and 
 as written at the time — moved to [`docs/PROOFS.md`](docs/PROOFS.md) in 0.28; the reasoning
 behind each design lives in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 0.31 — 2026-12-15
+
+- `Esc` leaves fullscreen in both senses. `f` uses the DOM API, but the fullscreen he actually
+  uses is F11's, which belongs to the window manager: the DOM can neither see nor leave it, so
+  the page now asks the server (`POST /api/fullscreen`, token-gated) and the server clears KWin's
+  `fullScreen` on the viewer window. `f` toggles both and falls back to the compositor when the
+  DOM API refuses.
+- The overview's thumbnails are warmed while the pictures are on screen: the block `g` will show
+  (and the one after it, for a jump), two at a time, 600 ms after a page settles. Opening the
+  grid used to be the first time those 40 requests were made, which is the pop-in he saw.
+- `End` / `Home` and grid jumps keep the loaded window instead of throwing it away: every
+  dimension already measured stays, the background sweep fills on **both** sides of the page, so
+  stepping back from the end of a list is already paid for. `refreshManifest` gets its own
+  `jumpFresh` for the case where indices really did move. `reflow` plans the part before the
+  anchor and the part from it separately, so the anchor file is the top of its page and a chunk
+  landing behind the reader cannot shift the page they are on.
+- `Delete` no longer brings the parked pointer back: the prompt is answered from the keyboard
+  (`Enter` / `Esc`), so the pointer stays hidden; closing the prompt re-arms the two-second rest.
+  Closing the overview or the key sheet re-arms it too — `Esc` used to wake the pointer and no
+  longer does, so the overlays that had shown it park it again when they close.
+- `Home` / `End` / a grid jump whose `/api/dims` request fails now say so (a hint) and put the
+  window they were on back, instead of leaving the plan empty and dropping the keypress silently.
+- `f` only counts a window as fullscreen when its outer bounds AND viewport match the screen, so
+  a maximized window on a multi-monitor desktop does not read as fullscreen; the server's KWin
+  match also accepts a decorated caption (`kehys — <folder> - <browser>`).
+- Tests: `scripts/probe_buffer.js` (15 checks: End/Home on a 4 600-image folder — the window is
+  kept, the sweep fills behind the end, stepping back is instant, a blocked dims fetch says so),
+  `scripts/probe_fullscreen.js` (10 checks: DOM and window-manager fullscreen, `f` and `Esc`, on
+  a real browser window), four new `/api/fullscreen` assertions in `test_server.py` (100), four
+  new cursor checks in `probe_delete.js` (46), five in `probe_gridblocks.js` (19: the warm before
+  `g`, at a jump, and the pointer parking again after Esc closes the overview / the sheet).
+  `probe_metahold.js` now resets the saved settings first (it used to depend on the layout fill
+  the previous run left behind).
+
 ## 0.30 — 2026-12-15
 
 - Repository hygiene: the internal commission briefs are gone from `docs/` and from every

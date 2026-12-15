@@ -90,7 +90,7 @@ kehys --opener gwenview ~/Pictures     # for one run
 | `Ctrl`+`Delete` | the same, without the question |
 | `g` | overview grid of thumbnails; arrows move, `Enter` opens, `g` or `Esc` closes |
 | `s` | re-sort the folder while it is open: name → mtime → size |
-| `f` / `Esc` | fullscreen on / off (`Esc` is the browser's own fullscreen exit) |
+| `f` / `Esc` | fullscreen on / off — `Esc` leaves both the DOM fullscreen and Chrome's own (F11) one |
 | `h` | info line: auto (small windows only), always, never |
 | `z` | pixelated resampling, for pixel art |
 | `i` | re-flash the info line |
@@ -179,11 +179,12 @@ you were on; if that was one of the deleted ones, the next one slides into its p
 
 Over the pictures there is nothing to point at, so the pointer hides itself after two seconds of
 stillness and comes back the moment the mouse moves or a key with something for the pointer to do
-is pressed (`m`, `g`, `?`, `Delete`, `i`). Turning the page does **not** bring it back: arrows,
-space, `PgUp/PgDn`, `n`/`p`, `Home`/`End`, `1`–`9` and `[`/`]` leave a parked pointer parked, so it
-stays out of the way while you read. It stays visible over anything that wants a click: an open
-metadata strip, the overview, the key sheet, the delete prompt. It is one constant in the page
-(`CURSOR_IDLE_MS`) and one key set (`CURSOR_QUIET`), not a setting.
+is pressed (`m`, `g`, `?`, `i`). Turning the page does **not** bring it back: arrows, space,
+`PgUp/PgDn`, `n`/`p`, `Home`/`End`, `1`–`9` and `[`/`]` leave a parked pointer parked, so it stays
+out of the way while you read, and so do `Delete` (its prompt is answered from the keyboard) and
+`Esc`. It stays visible over anything that wants a click: an open metadata strip, the overview,
+the key sheet. It is one constant in the page (`CURSOR_IDLE_MS`) and one key set
+(`CURSOR_QUIET`), not a setting.
 
 ## Options
 
@@ -231,7 +232,9 @@ instead of an argument with the parser.
 Opening a folder does not size it up front. Names come from a single directory read, and
 dimensions stream in as pages need them, in chunks, using a 16-thread reader, a persistent cache
 at `~/.cache/kehys/dims.sqlite`, and a background sweep so that paging ahead is already paid for
-by the time you get there.
+by the time you get there. The sweep runs in both directions, and `Home`/`End` keep the measured
+window instead of starting over, so jumping to the end of a big folder and paging back from there
+never lands on a half-loaded view.
 
 Measured on a 2 532-image folder on an sshfs mount: the first page is painted in **165 ms** with
 a warm cache (322 ms cold), and the whole folder finishes measuring within 1 to 8 seconds behind
@@ -310,9 +313,12 @@ node scripts/probe_clickstable.js 9333 "http://127.0.0.1:PORT/?noclose" DIR LOG 
 node scripts/probe_metahold.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # the m pin survives moving
 node scripts/probe_flashless.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # a landing render does not twitch
 node scripts/probe_delete.js 9333 "http://127.0.0.1:PORT/?noclose" DIR   # Delete, the prompt, the pointer
+node scripts/probe_buffer.js 9333 "http://127.0.0.1:PORT/?noclose"     # End/Home and the window buffer (4600+ files)
+node scripts/probe_fullscreen.js 9334 "http://127.0.0.1:PORT/?noclose"  # Esc/f fullscreen (real browser window)
 
 python3 scripts/mktest.py [dir]          # 9 known shapes
 python3 scripts/mktest.py [dir] --many 300   # the 300-image folder the grid probes want
+python3 scripts/mktest.py [dir] --many 4600  # over the sweep's 4096 cap, for probe_buffer
 python3 scripts/mkcomfy.py [dir]         # PNGs carrying ComfyUI prompt data
 python3 scripts/mkdemo.py [dir]          # the abstract plates used in the screenshots
 python3 scripts/mkcomicdemo.py [dir]     # the public-domain comic pages, plus the 5:4 plates

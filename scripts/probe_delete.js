@@ -151,6 +151,19 @@ check("and it goes again once the pointer rests", (await hidden()) === true);
 await moveTo(centre.x + 3, centre.y + 3);
 check("any motion brings it straight back", (await hidden()) === false);
 
+// Delete opens a prompt the keyboard answers (Enter / Esc): nothing there to point at, so a
+// parked pointer stays parked. It used to wake on every Delete keypress.
+await sleep(2400);
+check("the pointer parked again over the picture", (await hidden()) === true);
+await key("Delete", "Delete", 46);
+await sleep(250);
+check("Delete opens its prompt without showing the parked pointer",
+      (await confirmOn()) === true && (await hidden()) === true);
+await key("Escape", "Escape", 27);
+await sleep(300);
+check("and Esc closes it without showing the pointer either",
+      (await confirmOn()) === false && (await hidden()) === true);
+
 // A panel that is up to be clicked keeps the pointer: it is the one thing there to aim at.
 await key("m", "KeyM", 77);              // hover -> every panel
 await sleep(500);
@@ -270,7 +283,7 @@ check("the prompt holds exactly the pictures on this page",
 check("nothing is deleted while it waits",
       showing.every((n) => fs.existsSync(path.join(FOLDER, n))), showing.join(","));
 
-// A key press brings the pointer back too: it was hidden over the pictures a moment ago.
+// The prompt stays as it was: a second Delete must not stack another one.
 await sleep(2400);
 await key("Delete", "Delete", 46);       // a second Delete must not stack a second prompt
 check("a second Delete does not stack another prompt",
