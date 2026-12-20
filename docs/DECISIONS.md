@@ -638,3 +638,48 @@ sheet or the prompt is up, `cursorRest()` returns early, so the rest timer that 
 armed has fired and returned by the time the overlay closes. `rearmCursorRest()` is called from
 `closeConfirm()`, `closeGrid()` and the closing branch of `toggleHelp()`. Without it, `Esc` in
 the overview — quiet since this version — left the pointer sitting on the pictures.
+
+## 29. Three page rules, cycled with `a`, instead of replacing the fill ladder
+
+**Decision.** The layout rule is a setting with three values — `legacy` (the 0.31 minFill
+ladder, byte-for-byte the old geometry), `auto` (the solver picks the count per page) and
+`count` (the solver, exactly `perPage` images per screen). `a` cycles them; `-a`/`--layout`
+picks one at startup; the choice is saved like the other knobs. `legacy` stays the default.
+The knob keys follow the rule: `↑` `↓` and `[` `]` step `minFill` in legacy and `perPage` in
+count, and a step or a digit from auto lands in count.
+
+**Why.** kela (the video fork of 0.31) grew a better solver: equal-height justified rows,
+every contiguous cut into up to four rows plus the transposed columns, a spread cap and a
+per-page count picker. Measured on image folders it is a large win exactly where the fill
+ladder is weak (a mixed folder went from 9 pages with 5 single-image pages to 3 full pages;
+a mixed 5:4 + tall comics set 59 % → 93 % fill) and a small loss where the ladder is strong
+(a uniform 4:3 set: the 99 % `[2+4]` page has row heights 2x apart and the spread cap rejects
+it). Making it a rule rather than a replacement is the owner's call and it is the right one:
+the ladder is what he browses with, the new solver is what he reaches for on mixed folders,
+and neither has to be tuned to keep the other happy. Keeping the legacy code verbatim also
+keeps the ladder table in the README true.
+
+**Why a real DP in auto.** kela looks ONE page ahead. Stills arrive in exact counts (12, 24,
+36) and the greedy lookahead left a lone tail page: 12 x 4:3 went 5, 6, 1. A DP over the next
+AUTO_HORIZON images maximising the mean page score (`fill - AUTO_COST * (count - 1)`,
+Dinkelbach: solve for a mean lambda, then set lambda to the mean of the partition found;
+2-4 rounds) fixes the tail and is cheap. Measured on 40 random mixed 48-image folders against
+the same constants with the lookahead: mean fill 91.33 → 92.37 %, pages under 60 % 4 → 0,
+single-image pages 14 → 9. The horizon is FIXED at 24 rather than the end of the measured
+window: a page then depends only on the 24 images after it, so the plan cannot re-pack the
+pictures on screen while the background sweep is still measuring dimensions (the test
+`auto horizon: first page is stable` pins that and `probe_layout.js` checks the anchor across
+an `a` press).
+
+**AUTO_MAX 6 and AUTO_COST 0.02, not kela's 5 and 0.04.** kela's 5 was tuned on video clips:
+a stills folder packs six-up a lot (5:4 x12 mean fill 79 % at 5, 93 % at 6), and 7..9 stay a
+manual choice. 0.02 was measured on the same 40 folders (mean 92.37 % at 0.04, 93.91 % at
+0.02, single-image pages 9 → 6). Neither constant moves the column decision: `MAX_ROW_SPREAD`
+1.8 and `COL_GAIN` 0.08 were kept at kela's values, and 2.2 was tried and rejected — it put
+uniform 4:3 folders into 3-clip column pages (`[1+2]C`, one big cell beside two stacked).
+
+**Cost.** Two geometry functions and two plan loops live side by side in the page; a reader of
+the file has to notice the `mode` argument to `planPages`. `auto` costs ~10x the planning time
+of `legacy` per reflow (128 ms vs 5 ms on 2000 measured images; count is 13 ms) because it
+tries every candidate count for every page, which is the price of the lookahead and is only
+paid on a reflow, not on a page turn.

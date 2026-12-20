@@ -1,6 +1,7 @@
 {
   "minFill": 0.85,
   "perPage": 6,
+  "layout": "legacy",
   "metaScale": 0.7,
   "shrink": 2600,
   "opener": "",

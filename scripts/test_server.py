@@ -403,7 +403,7 @@ def main() -> int:
             status, body = call(base + "api/settings")
             first = json.loads(body) if status == 200 else {}
             check("settings have sane defaults and a --opener flag stays out of them",
-                  first == {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
+                  first == {"minFill": 0.85, "perPage": 6, "layout": "legacy", "metaScale": 0.7,
                             "shrink": 2600, "opener": "", "hud": "auto"}, first)
             status, _ = call(base + "api/settings", method="POST",
                              body=json.dumps({"minFill": 0.6}).encode())
@@ -411,29 +411,35 @@ def main() -> int:
             status, body = call(base + "api/settings", method="POST",
                                 token=manifest.get("token"),
                                 body=json.dumps({"minFill": 0.62, "perPage": 3,
+                                                 "layout": "auto",
                                                  "metaScale": 0.55}).encode())
             saved = json.loads(body) if status == 200 else {}
             check("settings save and echo", saved.get("minFill") == 0.62
                   and saved.get("perPage") == 3 and saved.get("metaScale") == 0.55, saved)
+            check("the layout rule saves", saved.get("layout") == "auto", saved)
             status, body = call(base + "api/settings")
             check("settings persist for the next request",
-                  json.loads(body).get("minFill") == 0.62, body)
+                  json.loads(body).get("minFill") == 0.62
+                  and json.loads(body).get("layout") == "auto", body)
             status, body = call(base + "api/list")
             man2 = json.loads(body) if status == 200 else {}
             check("the manifest carries the saved layout",
-                  man2.get("minFill") == 0.62 and man2.get("maxPerPage") == 3,
+                  man2.get("minFill") == 0.62 and man2.get("maxPerPage") == 3
+                  and man2.get("layout") == "auto" and man2.get("settings", {}).get("layout") == "auto",
                   man2.get("settings"))
             status, body = call(base + "api/settings", method="POST",
                                 token=manifest.get("token"),
                                 body=json.dumps({"minFill": 0.1, "perPage": 40,
                                                  "metaScale": 9, "shrink": 99999,
                                                  "hud": "sometimes",
+                                                 "layout": "mosaic",
                                                  "opener": "  gwenview  "}).encode())
             clamped = json.loads(body) if status == 200 else {}
             check("out-of-range numbers are clamped",
                   clamped.get("minFill") == 0.5 and clamped.get("perPage") == 9
                   and clamped.get("metaScale") == 2.4 and clamped.get("shrink") == 8000, clamped)
             check("an unknown hud mode falls back to auto", clamped.get("hud") == "auto", clamped)
+            check("an unknown layout rule falls back to legacy", clamped.get("layout") == "legacy", clamped)
             check("the opener is trimmed", clamped.get("opener") == "gwenview", clamped)
             status, body = call(base + "api/list")
             check("the opener setting reaches the running viewer",

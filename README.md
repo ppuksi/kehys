@@ -21,17 +21,33 @@ kehys --files-only a.jpg b.png      # just these files
 
 ## How a page is chosen
 
-Starting at the image you are looking at, kehys tries one row of 1, 2, 3 … up to `--per-page`
-images (six by default) and keeps the **largest count whose single row still covers at least
-`--min-fill` of the screen** (85 % by default). A page is one justified row of equal height.
+There are **three page rules**, cycled with `a` (the `--layout` flag picks one at startup, and
+the choice is remembered):
 
-If no single row clears that bar, it looks at the best *two-row* arrangement instead, which is
-what stacked panoramas and mixed folders need. If nothing clears it, you get the fullest page
-available rather than a crash, so an awkward folder ends with a slightly emptier screen.
+| rule | what decides the count | the knob |
+|---|---|---|
+| `legacy` | the **largest count whose page still covers at least `minFill`** of the screen (the rule since 0.9) | `↑` `↓` / `[` `]` move the fill bar |
+| `count` | exactly `perPage` images per screen, last page whatever is left | `1`–`9` or `↑` `↓` pick the count |
+| `auto` | the solver below picks the count for each page | `↑` `↓` or a digit drops into `count` |
+
+`legacy` is a page of one or two justified rows: every row is scaled to the screen width and
+the rows share the height, scaled down uniformly if they would overflow. It is the default and
+it is what the pictures above were packed with.
+
+`auto` and `count` use the newer solver (the same one **kela**, the video sibling, runs): a page
+is up to four justified rows — or the same transposed into columns — and every image in a row
+gets the **same height**, so a mixed row has a straight bottom edge instead of the ragged one a
+single scale per row leaves. Rows (or columns) must be of comparable size, so no page shows one
+full-screen image over a strip of thumbnails, and columns are used only when they fill the
+screen clearly better. `auto` then scores each candidate page on fill minus a small price per
+extra image and runs a dynamic programme over the next 24 images, so the count per page is what
+the folder itself asks for (a uniform 16:9 set → 4 per screen, 5:4 → 6, a mixed set → 2 or 5)
+and a page never depends on more than those 24, so nothing re-packs under you while the folder
+is still being measured.
 
 Nothing is ever cropped or stretched, and the result is a set of discrete pages rather than a
 scrolling grid you have to hunt through. `--min-fill 0.75` packs more, smaller pictures onto a
-screen; `[` and `]` change that live while you browse.
+screen in `legacy`; `--layout auto` is the one to try on a mixed folder.
 
 ## Install
 
@@ -75,9 +91,10 @@ kehys --opener gwenview ~/Pictures     # for one run
 |---|---|
 | `→` `←` `space` `PgUp/PgDn` `n` `p` | next / previous page (the wheel and a click on the background do it too) |
 | `Home` `End` | first / last picture |
-| `1`–`9` | maximum images on one screen |
-| `[` `]` | pack tighter / bigger (the fill rule) |
-| `↑` `↓` | raise / lower the fill threshold (85 % default) |
+| `a` | the layout rule: `legacy` → `auto` → `count` |
+| `1`–`9` | images per screen (`count` mode; from `auto` it also selects the rule) |
+| `[` `]` | same as `↑` `↓`: the fill bar in `legacy`, the count in `count` |
+| `↑` `↓` | `legacy`: raise / lower the fill threshold (85 % default) · `count`: images per screen |
 | `m` | metadata: on hover, every panel, off (cycles) |
 | `m` held + `↑` `↓` | metadata text smaller / bigger (70 % default) |
 | `,` `.` | the same, without holding `m` |
@@ -191,7 +208,8 @@ the key sheet. It is one constant in the page (`CURSOR_IDLE_MS`) and one key set
 | | |
 |---|---|
 | `-n`, `--per-page {1..9}` | maximum images on one screen (default: saved, else 6) |
-| `-f`, `--min-fill` | minimum share of the screen a page must cover (default: saved, else 0.85) |
+| `-f`, `--min-fill` | minimum share of the screen a page must cover (`legacy`, default: saved, else 0.85) |
+| `-a`, `--layout` | page rule: `legacy` (the min-fill ladder), `auto` (the count chooses itself) or `count` (perPage images per screen) (default: saved, else `legacy`) |
 | `-r`, `--recursive` | walk subfolders |
 | `-s`, `--sort name\|mtime\|size` | order (default by name, naturally: `img10` after `img9`) |
 | `--shrink N` | downscale files longer than N px before sending them (default: saved, else 2600; `0` = never) |
@@ -209,14 +227,15 @@ you can see where you came in.
 
 ## Settings
 
-Six preferences are remembered in `~/.config/kehys/settings.json`, written the moment you change
-them and read back at startup. `settings.example.json` in the repo has the same shape with the
-defaults, if you would rather write the file yourself before the first run.
+Seven preferences are remembered in `~/.config/kehys/settings.json`, written the moment you
+change them and read back at startup. `settings.example.json` in the repo has the same shape
+with the defaults, if you would rather write the file yourself before the first run.
 
 | key | default | what it does |
 |---|---|---|
-| `minFill` | `0.85` | share of the screen a page must cover; `↑` `↓` (`[` `]`) change it |
-| `perPage` | `6` | maximum images on one screen; `1`–`9` |
+| `minFill` | `0.85` | `legacy`: share of the screen a page must cover; `↑` `↓` (`[` `]`) change it |
+| `perPage` | `6` | `count`: images per screen; `1`–`9` |
+| `layout` | `"legacy"` | the page rule: `legacy`, `auto`, `count`; `a` cycles it |
 | `metaScale` | `0.7` | metadata text size; `m` + `↑` `↓` |
 | `shrink` | `2600` | downscale images longer than this edge before sending; `0` = never |
 | `opener` | `""` | command a click launches (empty means `xdg-open`) |

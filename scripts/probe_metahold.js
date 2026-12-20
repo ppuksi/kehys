@@ -71,7 +71,7 @@ const check = (label, cond, detail = "") => {
   // page with fewer cells than the probe's centre(2) needs.
   await ev(`fetch('/api/settings', { method: 'POST',
     headers: { 'X-Kehys-Token': state.token },
-    body: JSON.stringify({ metaScale: 0.7, minFill: 0.85, perPage: 6, hud: 'auto' }) })
+    body: JSON.stringify({ metaScale: 0.7, minFill: 0.85, perPage: 6, layout: 'legacy', hud: 'auto' }) })
     .then(() => location.reload())`);
   await sleep(2500);
   console.log("start:", JSON.stringify(await panels()));

@@ -42,6 +42,7 @@ def load_module():
 class Opts:
     per_page = 6
     min_fill = 0.85
+    layout = "legacy"
     recursive = False
     sort = "name"
     idle = 0

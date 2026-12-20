@@ -56,7 +56,7 @@ await sleep(2500);
 // otherwise begin where the first one left the text size and fail on "m + up enlarges".
 await evaluate(`fetch('/api/settings', { method: 'POST',
   headers: { 'X-Kehys-Token': state.token },
-  body: JSON.stringify({ metaScale: 0.7, minFill: 0.85, perPage: 6, hud: 'auto' }) })
+  body: JSON.stringify({ metaScale: 0.7, minFill: 0.85, perPage: 6, layout: 'legacy', hud: 'auto' }) })
   .then(() => location.reload())`);
 await sleep(2500);
 const defaultsBack = await evaluate("Math.round(state.metaScale * 100) / 100");

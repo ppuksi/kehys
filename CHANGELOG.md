@@ -7,6 +7,31 @@ One line per change. The long-form notes — every measurement, check count and 
 as written at the time — moved to [`docs/PROOFS.md`](docs/PROOFS.md) in 0.28; the reasoning
 behind each design lives in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 0.32 — 2026-12-20
+
+- Three page rules, cycled with `a` and remembered as the `layout` setting (`--layout` /
+  `-a` picks one at startup): **legacy** is the 0.31 minFill ladder, kept exactly as it was
+  and still the default; **auto** lets the page count choose itself; **count** is the new
+  solver with exactly `perPage` images per screen. The HUD and the hint name the rule.
+- The solver from kela (its 0.15 state) has been ported: a page is up to four equal-height
+  justified rows, or the transposed columns, with the row-spread cap (1.8) and the column
+  gain (0.08); `bestLayout` picks the split. `↑` `↓` / `[` `]` step the knob of the current
+  rule — the fill bar in legacy, the count in auto/count (a step or a digit from auto lands
+  in count, as kela's count keys do).
+- `auto` is a dynamic programme over the next 24 images, not kela's one-page lookahead: it
+  maximises the mean page score `fill - 0.02 * (count - 1)`, `AUTO_MAX` 6. Measured against
+  the same constants with the lookahead on 40 random mixed 48-image folders: mean fill
+  91.33 → 92.37 %, pages under 60 % 4 → 0, single-image pages 14 → 9. The fixed horizon
+  keeps a page's plan independent of the measured window, so nothing re-packs while the
+  background sweep is still reading dimensions.
+- `auto` on stills: uniform 16:9 → 4 per screen (99 %), 5:4 → 6 (93 %), squares → 2 (88 %),
+  mixed comics → 5/2/2 (columns for the 5:4 + tall mix); legacy still gives 4:3 folders the
+  99 % `[2+4]` page that the spread cap rules out and a 16:9 folder one image per screen.
+- `scripts/test_layout.py` now asserts the legacy ladder verbatim plus the count and auto
+  fixtures, equal row heights, exact counts, aspect preservation and the horizon property;
+  `probe_layout.js` (22 checks) covers the `a` cycle, each knob, the HUD label and the saved
+  rule; `audit_geometry.js` takes a rule argument and checks the new solver's justification.
+
 ## 0.31 — 2026-12-15
 
 - `Esc` leaves fullscreen in both senses. `f` uses the DOM API, but the fullscreen he actually

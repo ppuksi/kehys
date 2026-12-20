@@ -767,10 +767,11 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.31"
-SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "metaScale": 0.7,
+VERSION = "0.32"
+SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "layout": "legacy", "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
+LAYOUT_MODES = ("legacy", "auto", "count")     # the page rules, cycled with "a"
 
 
 def clamp_settings(values: dict) -> dict:
@@ -788,6 +789,8 @@ def clamp_settings(values: dict) -> dict:
             pass
     hud = str(values.get("hud", out["hud"])).strip().lower()
     out["hud"] = hud if hud in HUD_MODES else "auto"
+    layout = str(values.get("layout", out["layout"])).strip().lower()
+    out["layout"] = layout if layout in LAYOUT_MODES else "legacy"
     opener = values.get("opener", out["opener"])
     out["opener"] = opener.strip() if isinstance(opener, str) else ""
     return out
@@ -1283,6 +1286,7 @@ class State:
 
     def settings_payload(self) -> dict:
         return {"minFill": self.opts.min_fill, "perPage": self.opts.per_page,
+                "layout": self.opts.layout,
                 "metaScale": self.meta_scale, "shrink": self.opts.shrink,
                 # the SAVED opener, not the running one: a --opener flag is for this run
                 # only, and a client that reads /api/settings and writes it back must not
@@ -1295,6 +1299,7 @@ class State:
         self.settings = clean
         self.opts.min_fill = clean["minFill"]
         self.opts.per_page = clean["perPage"]
+        self.opts.layout = clean["layout"]
         self.opts.shrink = clean["shrink"]
         self.opts.opener = clean["opener"]
         self.meta_scale = clean["metaScale"]
@@ -1320,6 +1325,7 @@ class State:
             "gen": gen,
             "maxPerPage": self.opts.per_page,
             "minFill": self.opts.min_fill,
+            "layout": self.opts.layout,
             "startIndex": start,
             "anchor": anchor,
             "token": self.token,
@@ -1737,16 +1743,25 @@ PAGE = r"""<!doctype html>
 "use strict";
 
 /* ---------------------------------------------------------------- layout --
-   A page is 1..2 justified rows. Every row is scaled to fill the screen width
-   and the rows share the screen height, scaled down uniformly if they would
-   overflow; nothing is ever cropped. For the page starting at file i we try
-   n = 1..maxPerPage and keep the LARGEST n that still covers >= minFill of the
-   screen area. That single rule reproduces the wanted behaviour on any aspect
-   mix without a special case: 2 squares, 3 tall portraits, 6 filmstrips,
-   2 panoramas, 1 16:9 photo.
+   THREE page rules, cycled with `a` and remembered as the `layout` setting:
+
+   legacy  the 0.31 rule, kept exactly: a page is 1..2 justified rows, and it
+           takes the LARGEST n up to perPage that still covers >= minFill of the
+           screen area. One scale per row, so mixed aspects come out ragged.
+   auto    the solver below chooses the count per page.
+   count   the solver below with the count fixed to perPage.
+
+   The solver: a page is up to MAX_ROWS justified rows, or the same transposed
+   into columns. Every image in a row gets the SAME height and the row is
+   justified to the full width, so a mixed row has a straight bottom edge; the
+   whole block is shrunk uniformly when the rows are too tall together and
+   nothing is ever cropped. Rows (or columns) must be of comparable size
+   (MAX_ROW_SPREAD) so no page shows one full-screen image over a strip of
+   thumbnails, and columns only replace rows when they fill COL_GAIN better:
+   rows are the reading order and win ties.
    -------------------------------------------------------------------------- */
 
-function layoutPage(items, W, H, gap, splits) {
+function layoutPageLegacy(items, W, H, gap, splits) {
   // splits: array of row sizes, e.g. [n] for one row or [a, b] for two
   const rows = [];
   let at = 0;
@@ -1773,16 +1788,22 @@ function layoutPage(items, W, H, gap, splits) {
     return { cells, w: r.w * gamma, h: r.h * gamma };
   });
   const blockH = sumH * gamma + gap * (rows.length - 1);
-  return { cellRows, blockW, blockH, fill: area / (W * H), splits: splits.slice() };
+  return { cellRows, blockW, blockH, fill: area / (W * H), splits: splits.slice(), axis: "row" };
 }
 
-function candidateSplits(n) {
+/* ---- the new solver (ported from kela 0.15; legacy above stays untouched) -- */
+
+/* Legacy's own helpers live here with it so the two rules read as two blocks. */
+function candidateSplitsLegacy(n) {
   const out = [[n]];
   for (let a = 1; a < n; a++) out.push([a, n - a]);
   return out;
 }
 
-function planPages(items, W, H, gap, maxPer, minFill) {
+/* The 0.31 rule: for the page starting at file i try n = 1..maxPer and keep the LARGEST n
+   whose page still covers >= minFill of the screen; a single row is preferred and two rows
+   only count when no single row can fill the screen. */
+function planPagesLegacy(items, W, H, gap, maxPer, minFill) {
   const pages = [];
   let i = 0;
   while (i < items.length) {
@@ -1792,8 +1813,8 @@ function planPages(items, W, H, gap, maxPer, minFill) {
     let oneRow = null, twoRow = null, fallback = null;
     const limit = Math.min(maxPer, items.length - i);
     for (let n = 1; n <= limit; n++) {
-      for (const splits of candidateSplits(n)) {
-        const lay = layoutPage(items.slice(i, i + n), W, H, gap, splits);
+      for (const splits of candidateSplitsLegacy(n)) {
+        const lay = layoutPageLegacy(items.slice(i, i + n), W, H, gap, splits);
         const cand = { start: i, n, lay };
         if (!fallback || lay.fill > fallback.lay.fill) fallback = cand;
         if (lay.fill < minFill) continue;
@@ -1811,6 +1832,192 @@ function planPages(items, W, H, gap, maxPer, minFill) {
   return pages;
 }
 
+function layoutPage(items, W, H, gap, splits) {
+  /* splits: array of row sizes, e.g. [n] for one row or [a, b] for two.
+     Every image in a row gets the SAME height and the row is justified to the full width
+     (the classic justified gallery): scaling a row by one factor let the tallest image set
+     the row height and the wide ones left the row box ragged and half empty. Height per
+     row means the block fills the width exactly and only the vertical overflow needs a
+     gamma shrink. */
+  const asp = (it) => (it.h > 0 && it.w > 0 ? it.w / it.h : 1.5);
+  const rows = [];
+  let at = 0;
+  for (const size of splits) {
+    const row = items.slice(at, at + size);
+    at += size;
+    const avail = Math.max(1, W - gap * (size - 1));
+    let sumAsp = 0;
+    for (const it of row) sumAsp += asp(it);
+    rows.push({ items: row, h: avail / Math.max(1e-6, sumAsp), w: avail + gap * (size - 1) });
+  }
+  const sumH = rows.reduce((a, r) => a + r.h, 0);
+  const budgetH = Math.max(1, H - gap * (rows.length - 1));
+  const gamma = Math.min(1, budgetH / sumH);       // uniform shrink to fit height
+  let area = 0;
+  const cellRows = rows.map((r) => {
+    const h = r.h * gamma;
+    const cells = r.items.map((it) => {
+      const w = asp(it) * h;
+      area += w * h;
+      return { idx: it.idx, w, h };
+    });
+    return { cells, w: r.w * gamma, h };
+  });
+  const blockW = Math.max(...cellRows.map((r) => r.w));
+  const blockH = sumH * gamma + gap * (rows.length - 1);
+  return { cellRows, blockW, blockH, fill: area / (W * H), splits: splits.slice(), axis: "row" };
+}
+
+/* The same layout turned on its side: columns of equal width, justified to the height.
+   Rows alone cannot fill the screen with a mixed folder — a page of wide and tall images
+   in rows leaves big side margins where in columns it fills; same splits, same items,
+   axes swapped. */
+function layoutCols(items, W, H, gap, splits) {
+  const t = items.map((it) => ({ idx: it.idx, w: it.h, h: it.w }));
+  const lay = layoutPage(t, H, W, gap, splits);
+  const cellRows = lay.cellRows.map((r) => ({
+    cells: r.cells.map((c) => ({ idx: c.idx, w: c.h, h: c.w })),
+    w: r.h, h: r.w,
+  }));
+  return { cellRows, blockW: lay.blockH, blockH: lay.blockW, fill: lay.fill,
+           splits: splits.slice(), axis: "col" };
+}
+
+/* Every contiguous cut of the page into 1..MAX_ROWS rows is a candidate ([9], [1,8],
+   [4,5], [3,3,3] ...) and the split that FILLS best wins — but only those whose rows are
+   of comparable height (MAX_ROW_SPREAD): [8,1] for nine uniform images fills better than
+   a grid and [1,5] for six does too, and both put one full-screen image above a strip of
+   thumbnails. The spread cap is what rules those out while still letting a mixed-aspect
+   page group its images the way that fills the screen. */
+const MAX_ROWS = 4;
+const MAX_ROW_SPREAD = 1.8;
+
+function candidateSplits(n) {
+  const out = [];
+  const maxRows = Math.min(MAX_ROWS, n);
+  (function rec(rem, acc) {
+    if (rem === 0) { out.push(acc.slice()); return; }
+    if (acc.length >= maxRows) return;
+    for (let k = 1; k <= rem; k++) { acc.push(k); rec(rem - k, acc); acc.pop(); }
+  })(n, []);
+  return out;
+}
+
+/* Rows and columns are both tried. Rows are the default reading order and win ties;
+   columns are used when they fill the page clearly better (COL_GAIN). Either way the
+   rows (or the columns) must be of comparable size (MAX_ROW_SPREAD) so a page never
+   shows one full-size image next to a strip of thumbnails. */
+const COL_GAIN = 0.08;
+
+function bestLayout(items, W, H, gap) {
+  let bestRows = null, bestCols = null, fallback = null;
+  for (const splits of candidateSplits(items.length)) {
+    for (const lay of [layoutPage(items, W, H, gap, splits), layoutCols(items, W, H, gap, splits)]) {
+      const dims = lay.axis === "col" ? lay.cellRows.map((r) => r.w) : lay.cellRows.map((r) => r.h);
+      const spread = Math.max(...dims) / Math.max(1e-6, Math.min(...dims));
+      if (!fallback || lay.fill > fallback.fill) fallback = lay;
+      if (spread > MAX_ROW_SPREAD) continue;
+      if (lay.axis === "col") { if (!bestCols || lay.fill > bestCols.fill) bestCols = lay; }
+      else { if (!bestRows || lay.fill > bestRows.fill) bestRows = lay; }
+    }
+  }
+  if (bestCols && (!bestRows || bestCols.fill > bestRows.fill + COL_GAIN)) return bestCols;
+  return bestRows || bestCols || fallback;
+}
+
+/* AUTO page size. Every page has to earn its images: `fill - AUTO_COST * (count - 1)`, so
+   one more image on the screen must buy AUTO_COST of fill to be worth its size, and a tie
+   keeps the FEWER images. A single image is not a candidate while more than one is left:
+   an intact 16:9 picture fills 100 % by itself and would win every time (that is the legacy
+   one-per-screen on a wallpapers folder).
+
+   Where kela 0.15 looks ONE page ahead, this runs a real DP over the next AUTO_HORIZON
+   images and maximises the MEAN page score of the whole partition (Dinkelbach: solve for a
+   mean lambda, then set lambda to the mean the partition it produced actually has; it
+   converges in 2-4 rounds). Measured, 40 random mixed 48-image folders at 1920x1080, against
+   the same constants with kela's one-page lookahead: mean page fill 91.33 -> 92.37 %,
+   pages under 60 % 4 -> 0, single-image pages 14 -> 9. Stills arrive in exact counts (12,
+   24, 36) and the lookahead left a lone tail page behind: 12 x 4:3 went 5,6,1 where the DP
+   plans around the tail.
+
+   The horizon is FIXED at AUTO_HORIZON (4 x AUTO_MAX) rather than the end of the measured
+   window: a page then depends only on the 24 images after it, so the pictures on screen
+   never re-pack while the background sweep is still measuring dimensions.
+
+   AUTO_MAX 6: kela's 5 was tuned on video clips, and a stills folder packs six-up a lot
+   (5:4 x12 mean fill 79 % at 5, 93 % at 6). 7..9 stay a manual choice. */
+const AUTO_COST = 0.02;
+const AUTO_MAX = 6;
+const AUTO_HORIZON = 4 * AUTO_MAX;
+
+/* items: the whole known list; start: the image this page begins at; memo: a Map reused
+   across the pages of one planPages() call so each layout is computed once. */
+function autoLayout(items, start, W, H, gap, memo) {
+  const end = Math.min(items.length, start + AUTO_HORIZON);
+  const N = end - start;                       // images in the horizon
+  const at = (i, n) => {
+    const key = (start + i) * 16 + n;
+    let lay = memo.get(key);
+    if (!lay) { lay = bestLayout(items.slice(start + i, start + i + n), W, H, gap); memo.set(key, lay); }
+    return lay;
+  };
+  const val = (i, n) => at(i, n).fill - AUTO_COST * (n - 1);
+  const solve = (lambda) => {
+    const dp = new Float64Array(N + 1), pick = new Int16Array(N + 1);
+    for (let i = N - 1; i >= 0; i--) {
+      const rem = N - i;
+      if (rem === 1) { dp[i] = val(i, 1) - lambda; pick[i] = 1; continue; }
+      let best = -Infinity, bn = 2;
+      for (let n = 2; n <= Math.min(AUTO_MAX, rem); n++) {
+        const sc = val(i, n) - lambda + dp[i + n];
+        // a tie goes to the page that looks better now, then to the fewer images
+        if (sc > best + 1e-9 ||
+            (Math.abs(sc - best) <= 1e-9 && at(i, n).fill > at(i, bn).fill + 1e-9)) {
+          best = sc; bn = n;
+        }
+      }
+      dp[i] = best; pick[i] = bn;
+    }
+    return { dp, pick };
+  };
+  let lambda = 0, pick = null;
+  for (let it = 0; it < 24; it++) {
+    pick = solve(lambda).pick;
+    let sum = 0, k = 0;
+    for (let i = 0; i < N; i += pick[i]) { sum += val(i, pick[i]); k++; }
+    const mean = sum / Math.max(1, k);
+    if (Math.abs(mean - lambda) < 1e-9) break;
+    lambda = mean;
+  }
+  const n = pick[0];
+  return { n, lay: at(0, n) };
+}
+
+/* planPages with the three rules. `mode` is "legacy" (minFill ladder), "auto" or "count";
+   an absent mode is legacy. In count mode the size is EXACT (the last page takes what is
+   left) — a floor that topped a page up to one more image made a mixed folder jump 5 -> 8
+   in one keypress, so there is no fill floor here. minFill only matters to legacy. */
+function planPages(items, W, H, gap, maxPer, minFill, mode) {
+  if (mode !== "auto" && mode !== "count") return planPagesLegacy(items, W, H, gap, maxPer, minFill);
+  const pages = [];
+  const per = Math.max(1, Math.min(9, Math.floor(maxPer) || 1));
+  const memo = new Map();               // auto: one layout cache for the whole plan
+  let i = 0;
+  while (i < items.length) {
+    let n, lay;
+    if (mode === "auto") {
+      const p = autoLayout(items, i, W, H, gap, memo);
+      n = p.n; lay = p.lay;
+    } else {
+      n = Math.min(per, items.length - i);
+      lay = bestLayout(items.slice(i, i + n), W, H, gap);
+    }
+    pages.push({ start: i, n, lay });
+    i += n;
+  }
+  return pages;
+}
+
 /* ---------------------------------------------------------------- viewer -- */
 
 const state = {
@@ -1819,6 +2026,7 @@ const state = {
   lo: 0, hi: 0,                 // contiguous window of known dimensions [lo, hi)
   pages: [], page: 0,
   maxPer: 6, minFill: 0.85, gap: 8, pixel: false, title: "",
+  layout: "legacy",             // legacy | auto | count, cycled with "a"
   W: 0, H: 0, startIdx: 0,
   metaScale: 1,                 // set from the saved settings on load
   hudMode: "auto",              // auto | always | never, cycled with "h"
@@ -1920,6 +2128,35 @@ function fillBy(delta) {
            state.pages.length + " pages", 1100);
 }
 
+/* ↑ / ↓ ([ ]) step the knob of the CURRENT rule: the fill bar in legacy mode, the images
+   per screen in count mode. Stepping from auto is a manual choice and lands in count mode
+   (the same thing kela does with its count keys). */
+function layoutStep(delta) {
+  if (state.layout === "legacy") { fillBy(delta * 0.05); return; }
+  const wasAuto = state.layout === "auto";
+  state.layout = "count";
+  state.maxPer = Math.max(1, Math.min(9, state.maxPer + delta));
+  saveSettings();
+  reflow();
+  const pg = state.pages[state.page];
+  showHint((wasAuto ? "count · " : "") + state.maxPer + " per screen" +
+           (pg ? " · fill " + Math.round(pg.lay.fill * 100) + "%" : ""), 1100);
+}
+
+/* a: cycle the page rule — legacy (the minFill ladder) -> auto -> count -> legacy. */
+const LAYOUT_MODES = ["legacy", "auto", "count"];
+function toggleLayout() {
+  state.layout = LAYOUT_MODES[(LAYOUT_MODES.indexOf(state.layout) + 1) % LAYOUT_MODES.length];
+  saveSettings();
+  reflow();
+  const pg = state.pages[state.page];
+  const what = state.layout === "legacy" ? "legacy · fill ≥ " + Math.round(state.minFill * 100) + "%"
+    : state.layout === "auto" ? "auto page size"
+    : "count · " + state.maxPer + " per screen";
+  showHint("layout " + what + (pg ? " · fill " + Math.round(pg.lay.fill * 100) + "% · " +
+                                              state.pages.length + " pages" : ""), 1600);
+}
+
 let saveTimer = 0;
 function saveSettings() {
   clearTimeout(saveTimer);
@@ -1929,6 +2166,7 @@ function saveSettings() {
       method: "POST",
       headers: { "X-Kehys-Token": state.token, "Content-Type": "application/json" },
       body: JSON.stringify({ minFill: state.minFill, perPage: state.maxPer,
+                             layout: state.layout,
                              metaScale: state.metaScale, hud: state.hudMode }),
     }).catch(() => {});
   }, 500);
@@ -2326,9 +2564,10 @@ async function refreshManifest() {
 const KEY_SHEET = [
   ["→ ← space PgUp PgDn n p", "page (also the wheel, or a click on the background)"],
   ["Home End", "first / last page"],
-  ["↑ ↓", "layout fill: bigger pictures ↔ more of them"],
+  ["a", "layout rule: legacy (fill ≥) → auto → count"],
+  ["↑ ↓", "legacy: the fill bar · count: images per screen"],
   ["[ ]", "same as ↑ ↓"],
-  ["1-9", "max images on one screen"],
+  ["1-9", "images per screen (auto becomes count)"],
   ["m", "metadata: on hover, every panel, off (cycles)"],
   ["m + ↑ ↓", "metadata text size"],
   [", .", "the same, smaller / bigger"],
@@ -2693,9 +2932,12 @@ function hudHtml(pg) {
   const pageLabel = state.hi >= state.total
     ? `<b>${state.page + 1}</b>/${state.pages.length}`
     : `<b>${state.page + 1}</b>/…`;
+  const rule = state.layout === "legacy"
+    ? `fit &ge;${Math.round(state.minFill * 100)}%`
+    : state.layout === "auto" ? "auto" : `${state.maxPer} per screen`;
   return `<b>${shown}</b> ${shown === 1 ? "image" : "images"} &nbsp;·&nbsp; ` +
     `<b>${pg.start + 1}–${pg.start + shown}</b> / ${total} &nbsp;·&nbsp; ` +
-    `${Math.round(pg.lay.fill * 100)}% of screen (fit &ge;${Math.round(state.minFill * 100)}%) &nbsp;·&nbsp; ` +
+    `${Math.round(pg.lay.fill * 100)}% of screen (${rule}) &nbsp;·&nbsp; ` +
     `${pageLabel} &nbsp;·&nbsp; ${escapeHtml(first)}`;
 }
 
@@ -2717,13 +2959,14 @@ function reflow(anchorIdx) {
   let pages;
   if (cut > 0) {
     const head = planPages(items.slice(0, cut), state.W, state.H, state.gap,
-                           state.maxPer, state.minFill);
+                           state.maxPer, state.minFill, state.layout);
     const tail = planPages(items.slice(cut), state.W, state.H, state.gap,
-                           state.maxPer, state.minFill);
+                           state.maxPer, state.minFill, state.layout);
     for (const pg of tail) pg.start += cut;
     pages = head.concat(tail);
   } else {
-    pages = planPages(items, state.W, state.H, state.gap, state.maxPer, state.minFill);
+    pages = planPages(items, state.W, state.H, state.gap, state.maxPer, state.minFill,
+                      state.layout);
   }
   for (const pg of pages) pg.start += from;       // absolute file index
   state.pages = pages;
@@ -2753,11 +2996,17 @@ function render() {
 
   const block = document.createElement("div");
   const shownIdxs = [];
+  // a column page (mixed aspects fill better that way) is the same structure turned on
+  // its side: cellRows are vertical lines and the block runs left to right.
+  const axisCols = pg.lay.axis === "col";
   block.style.cssText =
-    `display:flex; flex-direction:column; gap:${state.gap}px; align-items:center; justify-content:center;`;
+    `display:flex; flex-direction:${axisCols ? "row" : "column"}; gap:${state.gap}px; ` +
+    `align-items:center; justify-content:center;`;
   for (const row of pg.lay.cellRows) {
     const line = document.createElement("div");
-    line.style.cssText = `display:flex; gap:${state.gap}px; align-items:center;`;
+    line.style.cssText =
+      `display:flex; flex-direction:${axisCols ? "column" : "row"}; gap:${state.gap}px; ` +
+      `align-items:center;`;
     for (const c of row.cells) {
       const el = document.createElement("div");
       el.className = "cell" + (state.pixel ? " pixel" : "") +
@@ -3034,7 +3283,7 @@ window.addEventListener("keydown", (e) => {
   if (k === "ArrowUp" || k === "ArrowDown") {
     e.preventDefault();
     if (mHeld) metaScaleBy(k === "ArrowUp" ? 0.1 : -0.1);   // M + arrows: text size
-    else fillBy(k === "ArrowUp" ? 0.05 : -0.05);            // arrows: the layout rule
+    else layoutStep(k === "ArrowUp" ? 1 : -1);              // arrows: the layout rule
     return;
   }
   if (e.repeat && (k === "f" || k === "z" || k === "q" || k === "o" || k === "Delete")) return;
@@ -3072,11 +3321,19 @@ window.addEventListener("keydown", (e) => {
     flash();
     showHint("info line: " + state.hudMode, 1200);
   }
-  else if (k === "[") { e.preventDefault(); fillBy(-0.05); }
-  else if (k === "]") { e.preventDefault(); fillBy(0.05); }
+  else if (k === "a") {                // the page rule: legacy -> auto -> count
+    e.preventDefault();
+    if (!e.repeat) toggleLayout();
+  }
+  else if (k === "[") { e.preventDefault(); layoutStep(-1); }
+  else if (k === "]") { e.preventDefault(); layoutStep(1); }
   else if (/^[1-9]$/.test(k)) {
     e.preventDefault();
-    state.maxPer = parseInt(k, 10); saveSettings(); reflow();
+    const wasAuto = state.layout === "auto";
+    state.maxPer = parseInt(k, 10);
+    if (wasAuto) state.layout = "count";   // choosing a count is a manual choice
+    saveSettings(); reflow();
+    if (wasAuto) showHint("count · " + state.maxPer + " per screen", 900);
   }
 });
 
@@ -3144,6 +3401,7 @@ fetch("/api/list").then((r) => r.json()).then(async (m) => {
   state.gen = m.gen || 0;
   state.maxPer = m.maxPerPage || 6;
   state.minFill = m.minFill ?? 0.85;
+  state.layout = LAYOUT_MODES.includes(m.layout) ? m.layout : "legacy";
   state.startIdx = m.startIndex || 0;
   state.anchor = !!m.anchor;
   state.token = m.token || "";
@@ -3151,13 +3409,14 @@ fetch("/api/list").then((r) => r.json()).then(async (m) => {
   if (m.settings) {                     // the layout knobs you last used
     state.minFill = m.settings.minFill ?? state.minFill;
     state.maxPer = m.settings.perPage ?? state.maxPer;
+    if (LAYOUT_MODES.includes(m.settings.layout)) state.layout = m.settings.layout;
     state.metaScale = m.settings.metaScale ?? state.metaScale;
     state.hudMode = m.settings.hud ?? state.hudMode;
     document.documentElement.style.setProperty("--mscale", state.metaScale);
   }
   state.title = m.title;
   document.title = "kehys — " + m.title;
-  showHint("←  →  page   ·   ↑ ↓ layout fill   ·   hold m + ↑ ↓ text size   ·   " +
+  showHint("←  →  page   ·   ↑ ↓ layout   ·   a layout rule   ·   hold m + ↑ ↓ text size   ·   " +
            "m metadata (click a panel to copy the prompt)   ·   f fullscreen   ·   q quit", 7000);
   // only the first screenful is needed to paint; everything else streams in behind
   await resetWindow(state.startIdx, CHUNK);
@@ -3258,6 +3517,10 @@ def main(argv=None) -> int:
     ap.add_argument("-f", "--min-fill", type=float, default=None,
                     help="minimum screen area a page must cover (default: what you last "
                          "used, else 0.85; lower packs more, smaller images per screen)")
+    ap.add_argument("-a", "--layout", choices=LAYOUT_MODES, default=None,
+                    help="page rule: legacy (the minFill ladder, 0.31 behaviour), auto (the "
+                         "count chooses itself) or count (perPage images per screen) "
+                         "(default: what you last used, else legacy)")
     ap.add_argument("-r", "--recursive", action="store_true", help="walk subfolders")
     ap.add_argument("-s", "--sort", choices=["name", "mtime", "size"], default="name")
     ap.add_argument("--shrink", type=int, default=None,
@@ -3284,6 +3547,8 @@ def main(argv=None) -> int:
         opts.per_page = saved["perPage"]
     if opts.min_fill is None:
         opts.min_fill = saved["minFill"]
+    if opts.layout is None:
+        opts.layout = saved["layout"]
     if opts.shrink is None:
         opts.shrink = saved["shrink"]
     if opts.opener is None:

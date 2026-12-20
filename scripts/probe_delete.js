@@ -83,7 +83,7 @@ await sleep(3500);
 // fresh copies would land at the END and the page under test would be the folder's own files.
 await evaluate(`fetch('/api/settings', { method: 'POST',
   headers: { 'X-Kehys-Token': state.token },
-  body: JSON.stringify({ metaScale: 0.7, minFill: 0.85, perPage: 6, hud: 'auto' }) })
+  body: JSON.stringify({ metaScale: 0.7, minFill: 0.85, perPage: 6, layout: 'legacy', hud: 'auto' }) })
   .then(() => fetch('/api/sort', { method: 'POST',
     headers: { 'X-Kehys-Token': state.token, 'Content-Type': 'application/json' },
     body: JSON.stringify({ by: 'name' }) }))
