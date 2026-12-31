@@ -28,6 +28,8 @@ PICK_CSS = r"""
   #pickbar.bad { background:#7a1f1f; color:#fff; }
   .cell.picked { outline:3px solid #3ddc84; outline-offset:-3px; }
   .cell.cur { outline:2px dashed #4ea1ff; outline-offset:-2px; }
+  .cell.have { outline:2px solid #f0a020; outline-offset:-2px; }
+  .cell.have .pnum { background:#f0a020; color:#221400; }
   .cell .pnum { position:absolute; left:7px; top:7px; min-width:22px; height:22px; padding:0 7px;
     display:flex; align-items:center; justify-content:center; border-radius:6px;
     background:rgba(0,0,0,.62); color:#e8eef7; font:600 13px/1 ui-monospace,Menlo,monospace;
@@ -46,6 +48,7 @@ PICK_JS = r"""
     committed: "",        // signature of the set the hook already grabbed
     bridge: null,         // null = not asked yet, true/false after the first answer
     bridgeMsg: "",
+    have: new Set(),      // pictures already in the client's pool (earlier grabs)
   };
   state.picks = P.picks;
 
@@ -70,6 +73,7 @@ PICK_JS = r"""
     if (P.bridge === true) bridge = "bridge ok";
     else if (P.bridge === false) bridge = "BRIDGE DOWN";
     el.textContent = "picked " + n + "/" + total + " · cursor " + P.cursor + "/" + nSlots +
+      (P.have.size ? " · in pool " + P.have.size : "") +
       " · " + bridge + (P.bridgeMsg ? " · " + P.bridgeMsg : "");
     el.classList.toggle("bad", P.bridge === false);
   }
@@ -81,6 +85,10 @@ PICK_JS = r"""
       body: JSON.stringify({ picks: [...P.picks], commit: !!commit, seq: ++seq }),
     }).then((r) => r.json()).then((j) => {
       P.bridge = !!(j && j.ok);
+      if (j && Array.isArray(j.in_pool)) {
+        P.have = new Set(j.in_pool);
+        render();
+      }
       if (commit) {
         P.bridgeMsg = j ? (j.summary || j.error || "") : "";
         if (j && j.ok) P.committed = sig();
@@ -135,6 +143,7 @@ PICK_JS = r"""
         const el = document.querySelector('.cell[data-idx="' + c.idx + '"]');
         if (!el) continue;
         el.classList.toggle("picked", P.picks.has(state.names[c.idx]));
+        el.classList.toggle("have", P.have.has(state.names[c.idx]));
         el.classList.toggle("cur", P.cursor === slot);
         let num = el.querySelector(".pnum");
         if (!num) { num = document.createElement("div"); num.className = "pnum"; el.appendChild(num); }
@@ -149,11 +158,11 @@ PICK_JS = r"""
     onKey(e) {
       const k = e.key;
       if (e.code === "ControlRight") { e.preventDefault(); if (!e.repeat) cycle(); return true; }
-      if (k === "Enter") {
+      if (k === "Enter" || k === "p" || k === "P") {
         e.preventDefault();
         if (e.repeat) return true;
         if (P.cursor) toggleSlot(P.cursor);
-        else showHint("cursor is off — Right Ctrl cycles it to a picture, then Enter picks it", 2200);
+        else showHint("cursor is off — Right Ctrl cycles it to a picture, then Enter/P picks it", 2200);
         return true;
       }
       if (k === "Backspace") { e.preventDefault(); if (!e.repeat) commit(); return true; }

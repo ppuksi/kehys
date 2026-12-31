@@ -768,7 +768,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.37"
+VERSION = "0.38"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "layout": "legacy", "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")

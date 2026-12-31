@@ -7,6 +7,14 @@ One line per change. The long-form notes — every measurement, check count and 
 as written at the time — moved to [`docs/PROOFS.md`](docs/PROOFS.md) in 0.28; the reasoning
 behind each design lives in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 0.38 — 2026-12-31
+
+- P (and p) also toggles the pick on the cursor picture (same as Enter).
+- Pictures already in the client's pool from an earlier grab are highlighted orange and
+  counted in the bar (`in pool N`): kehook returns `in_pool` from `.picks.json` (the names
+  it committed before), so re-opening the folder shows what is already grabbed and only
+  the new picks are added; the earlier files keep priority 1 and stay seeding.
+
 ## 0.37 — 2026-12-31
 
 - Cursor model like gridaze: **Right Ctrl** walks the slots 1..n and then to 0 (no cursor);
