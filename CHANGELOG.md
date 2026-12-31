@@ -7,6 +7,15 @@ One line per change. The long-form notes — every measurement, check count and 
 as written at the time — moved to [`docs/PROOFS.md`](docs/PROOFS.md) in 0.28; the reasoning
 behind each design lives in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 0.37 — 2026-12-31
+
+- Cursor model like gridaze: **Right Ctrl** walks the slots 1..n and then to 0 (no cursor);
+  a digit jumps the cursor to that slot; **Enter** toggles the cursor's picture in or out of
+  the selection (it no longer picks whatever the mouse happens to hover — that made Enter
+  unpick the wrong tile). The bar shows `picked 3/17 · cursor 2/4 · bridge ok`.
+- A stale answer cannot win: every `/pick` carries a sequence number, the server ignores a
+  lower one (out-of-order toggles used to be able to send an older pick set last).
+
 ## 0.36 — 2026-12-31
 
 - The picker moved OUT of kehys core into `kehys_pick.py`, an extension module loaded only

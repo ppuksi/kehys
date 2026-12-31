@@ -91,41 +91,36 @@ return JSON.stringify(out);
 """
     print("initial:", m.js(js0))
 
-    print("digit 3 (slot 3 = a titled picture):", m.js(r"""
-window.dispatchEvent(new KeyboardEvent('keydown', {key: '3', code: 'Digit3', bubbles: true}));
+    def key(key_, code):
+        return m.js("""
+window.dispatchEvent(new KeyboardEvent('keydown', {key: %r, code: %r, bubbles: true}));
 return JSON.stringify({bar: (document.getElementById('pickbar')||{}).textContent,
-  pickedCells: document.querySelectorAll('.cell.picked').length,
-  pickedNums: [...document.querySelectorAll('.cell.picked .pnum')].map((n) => n.textContent)});
-"""))
-    time.sleep(1.0)
+  picked: document.querySelectorAll('.cell.picked').length,
+  cur: [...document.querySelectorAll('.cell.cur .pnum')].map((n) => n.textContent)});
+""" % (key_, code))
 
-    print("Enter (toggles the hovered/first):", m.js(r"""
-window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', bubbles: true}));
-return JSON.stringify({bar: (document.getElementById('pickbar')||{}).textContent,
-  pickedCells: document.querySelectorAll('.cell.picked').length});
-"""))
-    print("Enter again (unpick that same one):", m.js(r"""
-window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', bubbles: true}));
-return JSON.stringify({bar: (document.getElementById('pickbar')||{}).textContent,
-  pickedCells: document.querySelectorAll('.cell.picked').length});
-"""))
-    print("Right Ctrl (toggles again):", m.js(r"""
-window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Control', code: 'ControlRight', bubbles: true}));
-return JSON.stringify({bar: (document.getElementById('pickbar')||{}).textContent,
-  pickedCells: document.querySelectorAll('.cell.picked').length});
-"""))
-    time.sleep(1.0)
-
-    print("digit 4 too, then Backspace commits:", m.js(r"""
-window.dispatchEvent(new KeyboardEvent('keydown', {key: '4', code: 'Digit4', bubbles: true}));
+    print("Right Ctrl x1:", key('Control', 'ControlRight'))
+    print("Right Ctrl x2:", key('Control', 'ControlRight'))
+    print("digit 4 (jumps the cursor):", key('4', 'Digit4'))
+    print("Enter (picks the cursor tile):", key('Enter', 'Enter'))
+    time.sleep(0.8)
+    print("Enter again (unpicks it):", key('Enter', 'Enter'))
+    time.sleep(0.8)
+    print("digit 3, Enter -> pick #3:", key('3', 'Digit3'))
+    print("   then:", key('Enter', 'Enter'))
+    time.sleep(0.8)
+    print("Backspace commits:", m.js("""
 window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Backspace', code: 'Backspace', bubbles: true}));
-return JSON.stringify({bar: (document.getElementById('pickbar')||{}).textContent,
-  pickedCells: document.querySelectorAll('.cell.picked').length});
+return (document.getElementById('pickbar')||{}).textContent;
 """))
     time.sleep(4)
     print("after commit bar:", m.js("return (document.getElementById('pickbar')||{}).textContent;"))
+    print("cycle past the end:", m.js("""
+const n = document.querySelectorAll('.cell').length;
+for (let i = 0; i < n + 2; i++) window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Control', code: 'ControlRight', bubbles: true}));
+return JSON.stringify({bar: (document.getElementById('pickbar')||{}).textContent, cur: document.querySelectorAll('.cell.cur').length});
+"""))
 
-    # close the page: the beacon must NOT send a second grab
     before = journal().count("kehook: pick ok=True picks=")
     m.cmd("WebDriver:Navigate", {"url": "about:blank"})
     time.sleep(1.5)

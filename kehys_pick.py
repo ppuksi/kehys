@@ -27,6 +27,7 @@ PICK_CSS = r"""
     font:600 13px/1.2 ui-monospace,Menlo,monospace; pointer-events:none; white-space:nowrap; }
   #pickbar.bad { background:#7a1f1f; color:#fff; }
   .cell.picked { outline:3px solid #3ddc84; outline-offset:-3px; }
+  .cell.cur { outline:2px dashed #4ea1ff; outline-offset:-2px; }
   .cell .pnum { position:absolute; left:7px; top:7px; min-width:22px; height:22px; padding:0 7px;
     display:flex; align-items:center; justify-content:center; border-radius:6px;
     background:rgba(0,0,0,.62); color:#e8eef7; font:600 13px/1 ui-monospace,Menlo,monospace;
@@ -36,16 +37,20 @@ PICK_CSS = r"""
 
 PICK_JS = r"""
 (() => {
+  // The cursor is gridaze's model: Right Ctrl walks the slots 1..n and then back to 0
+  // (nothing), a digit jumps straight to that slot, Enter toggles the cursor's picture
+  // into or out of the selection. Nothing else toggles: Enter selects WHICH are sent.
   const P = {
     picks: new Set(),
-    hotIdx: -1,
+    cursor: 0,            // 0 = none, 1..n = the slot on this page
     committed: "",        // signature of the set the hook already grabbed
     bridge: null,         // null = not asked yet, true/false after the first answer
     bridgeMsg: "",
   };
-  state.picks = P.picks;  // the page's state, visible for debugging
+  state.picks = P.picks;
 
   const sig = () => [...P.picks].sort().join("\n");
+  let seq = 0;                      // a stale answer (out-of-order fetch) must not win
 
   function slots() {
     const pg = state.pages[state.page];
@@ -59,10 +64,13 @@ PICK_JS = r"""
     let el = document.getElementById("pickbar");
     if (!el) { el = document.createElement("div"); el.id = "pickbar"; document.body.appendChild(el); }
     const n = P.picks.size, total = state.names ? state.names.length : 0;
+    const nSlots = slots().length;
+    if (P.cursor > nSlots) P.cursor = nSlots;
     let bridge = "bridge …";
     if (P.bridge === true) bridge = "bridge ok";
     else if (P.bridge === false) bridge = "BRIDGE DOWN";
-    el.textContent = "picked " + n + "/" + total + " · " + bridge + (P.bridgeMsg ? " · " + P.bridgeMsg : "");
+    el.textContent = "picked " + n + "/" + total + " · cursor " + P.cursor + "/" + nSlots +
+      " · " + bridge + (P.bridgeMsg ? " · " + P.bridgeMsg : "");
     el.classList.toggle("bad", P.bridge === false);
   }
 
@@ -70,7 +78,7 @@ PICK_JS = r"""
     fetch("/pick?t=" + encodeURIComponent(state.token), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ picks: [...P.picks], commit: !!commit }),
+      body: JSON.stringify({ picks: [...P.picks], commit: !!commit, seq: ++seq }),
     }).then((r) => r.json()).then((j) => {
       P.bridge = !!(j && j.ok);
       if (commit) {
@@ -88,18 +96,29 @@ PICK_JS = r"""
     });
   }
 
-  function toggle(idx) {
-    if (idx < 0 || !state.names || !state.names[idx]) return;
-    const name = state.names[idx];
-    if (P.picks.has(name)) P.picks.delete(name); else P.picks.add(name);
+  function toggleSlot(slot) {          // slot is 1-based
+    const s = slots();
+    if (slot < 1 || slot > s.length) return;
+    const name = state.names ? state.names[s[slot - 1]] : null;
+    if (!name) return;
+    const had = P.picks.has(name);
+    if (had) P.picks.delete(name); else P.picks.add(name);
     render();
     post(false);
-    showHint((P.picks.has(name) ? "picked " : "unpicked ") + name + " · " + P.picks.size + " selected", 1500);
+    showHint((had ? "unpicked " : "picked ") + slot + " · " + P.picks.size + " selected", 1400);
+  }
+
+  function cycle() {
+    const n = slots().length;
+    if (!n) return;
+    P.cursor = P.cursor >= n ? 0 : P.cursor + 1;
+    render();
+    showHint(P.cursor ? ("cursor " + P.cursor + "/" + n) : "cursor off", 700);
   }
 
   function commit() {
     if (!P.picks.size) {
-      showHint("nothing picked — Enter or Right Ctrl marks the picture under the pointer", 2500);
+      showHint("nothing picked — Right Ctrl cycles the cursor, Enter picks the picture", 2500);
       return;
     }
     showHint("sending " + P.picks.size + " to the grab…", 2500);
@@ -116,6 +135,7 @@ PICK_JS = r"""
         const el = document.querySelector('.cell[data-idx="' + c.idx + '"]');
         if (!el) continue;
         el.classList.toggle("picked", P.picks.has(state.names[c.idx]));
+        el.classList.toggle("cur", P.cursor === slot);
         let num = el.querySelector(".pnum");
         if (!num) { num = document.createElement("div"); num.className = "pnum"; el.appendChild(num); }
         num.textContent = String(slot);
@@ -124,25 +144,29 @@ PICK_JS = r"""
     drawBar();
   }
 
-  // the pointer remembers the cell it is on: Enter / Right Ctrl act on that one
-  document.addEventListener("mouseover", (e) => {
-    const el = e.target && e.target.closest && e.target.closest(".cell");
-    if (el) P.hotIdx = Number(el.dataset.idx);
-  }, true);
-
   window.__kehysExt = {
     afterRender,
     onKey(e) {
       const k = e.key;
-      const s = slots();
-      const target = (P.hotIdx >= 0 && state.names && state.names[P.hotIdx]) ? P.hotIdx : (s.length ? s[0] : -1);
-      if (e.code === "ControlRight") { e.preventDefault(); if (!e.repeat) toggle(target); return true; }
-      if (k === "Enter") { e.preventDefault(); if (!e.repeat) toggle(target); return true; }
+      if (e.code === "ControlRight") { e.preventDefault(); if (!e.repeat) cycle(); return true; }
+      if (k === "Enter") {
+        e.preventDefault();
+        if (e.repeat) return true;
+        if (P.cursor) toggleSlot(P.cursor);
+        else showHint("cursor is off — Right Ctrl cycles it to a picture, then Enter picks it", 2200);
+        return true;
+      }
       if (k === "Backspace") { e.preventDefault(); if (!e.repeat) commit(); return true; }
       if (/^[1-9]$/.test(k)) {
         const n = parseInt(k, 10);
-        if (s.length >= n) { e.preventDefault(); toggle(s[n - 1]); return true; }
-        return false;            // no such slot on the page: the digit sets images per screen
+        if (slots().length >= n) {
+          e.preventDefault();
+          P.cursor = n;
+          render();
+          showHint("cursor " + n + "/" + slots().length, 700);
+          return true;
+        }
+        return false;          // no such slot on the page: the digit sets images per screen
       }
       return false;
     },
@@ -157,8 +181,6 @@ PICK_JS = r"""
     } catch (e) {}
   });
 
-  // one question as soon as the page has its token (the main script loads /api/list
-  // asynchronously: a post before that answers 403 bad token), and again if it changes
   let asked = false;
   function askBridge() {
     if (asked || !state.token || !state.names || !state.names.length) return;
@@ -166,7 +188,6 @@ PICK_JS = r"""
     post(false);
   }
   window.__kehysPickAsk = askBridge;
-
   drawBar();
   setTimeout(askBridge, 200);
 })();
@@ -180,6 +201,12 @@ class PickExtension:
         self.hook_url = hook_url
         self.picks: set[str] = set()
         self._dir = ""
+        self._seq = 0
+
+    @staticmethod
+    def _seq_of(payload: dict) -> int:
+        raw = payload.get("seq")
+        return raw if isinstance(raw, int) else 0
 
     # ---- kehys API -----------------------------------------------------------
     def manifest_fields(self, state) -> dict:
@@ -199,6 +226,11 @@ class PickExtension:
         return out
 
     def on_post(self, payload: dict) -> dict:
+        seq = self._seq_of(payload)
+        if seq and seq < self._seq:      # an older toggle answered late: ignore it
+            return {"ok": True, "stale": True, "picks": len(self.picks)}
+        if seq:
+            self._seq = seq
         names = payload.get("picks")
         if isinstance(names, list):
             self.picks = {n for n in names if isinstance(n, str)}
