@@ -683,3 +683,28 @@ the file has to notice the `mode` argument to `planPages`. `auto` costs ~10x the
 of `legacy` per reflow (128 ms vs 5 ms on 2000 measured images; count is 13 ms) because it
 tries every candidate count for every page, which is the price of the lookahead and is only
 paid on a reflow, not on a page turn.
+
+**A Chrome profile per folder, and the window dies with the server (0.33).** Two viewer
+windows used to share one `--user-data-dir` (`~/.cache/kehys/chrome`). Chrome hands a
+launch naming the same profile to the browser that is already running: the second
+window is created by the first process, its window flags are ignored, and the two
+windows die together. The video sibling had already split its stage window onto its own
+profile for exactly this reason; kehys now goes further and keys the profile on the
+folder path (`~/.cache/kehys/profiles/<sha1>`, last 40 kept, mtime touched on use), so
+opening a second topic gives a second browser process and a second window. The viewer
+is spawned with PR_SET_PDEATHSIG(SIGTERM) so an exiting kehys never leaves a window
+pointing at a dead port. Measured with scripts/probe_windows.py (10 checks: two
+profiles, independent ports, a close beacon honoured after 5 s of grace, a reload's
+document GET cancelling the beacon, and the browser child dying with a SIGKILLed
+server) plus a real-Chrome run: two topics -> two chrome processes with distinct
+`--user-data-dir` and distinct `--app` ports.
+
+**/close is a beacon with a grace, not a stop.** The page sends it on `pagehide`, which
+fires for a reload as well as for a closed window. It only stamps `close_req`; the
+watchdog cancels that when a document load (GET `/`, the one request a reloaded page
+makes) lands within 2 s of the beacon, and otherwise exits after CLOSE_GRACE 5 s. Hence
+a reload no longer kills the server, and a closed window exits in ~5 s instead of
+waiting out the 45 s idle timer. `last_ping` stays "any request" for the idle timer;
+`last_load` is the document-only clock the beacon compares against — the first version
+compared `last_ping`, which the beacon's own POST had just refreshed, so a close could
+never fire.

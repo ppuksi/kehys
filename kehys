@@ -767,7 +767,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.32"
+VERSION = "0.33"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "layout": "legacy", "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -893,7 +893,13 @@ class State:
         self.dims_epoch = 0                    # bumped by resort(): indices changed
         self.started = time.monotonic()
         self.last_ping = time.monotonic()
+        # Last document/API GET. The close beacon is a POST, so a GET arriving after
+        # the beacon means a reloaded document, not a closed window.
+        self.last_load = self.last_ping
         self.stopped = threading.Event()
+        # Set by the page's pagehide beacon. A reload cancels it; a closed window
+        # leaves it standing (see watchdog).
+        self.close_req = 0.0
         self.start_index = 0
         self.start_anchor = False
         self.anchor_path = ""
@@ -1418,6 +1424,11 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         path = url.path
         self.state.last_ping = time.monotonic()
+        if path == "/":
+            # Only a document load counts (gridaze does the same): the page's own
+            # polls and image ranges must not make a closed window look alive. A
+            # reloaded document's GET is what cancels the close beacon.
+            self.state.last_load = self.state.last_ping
         if not self._loopback_host():
             # DNS rebinding: a page that resolves its own name to 127.0.0.1 would
             # otherwise read /api/meta and every thumbnail.
@@ -1602,12 +1613,24 @@ class Handler(BaseHTTPRequestHandler):
                              daemon=True).start()
             return self._send(200, json.dumps({"fullscreen": on}).encode(),
                               "application/json")
-        if path in ("/quit", "/close"):
+        if path == "/quit":
             if not self._authorised(url):
                 return self._send(403, b"bad token", "text/plain")
             self._send(200, b"bye", "text/plain")
             self.state.stopped.set()
             threading.Thread(target=self.state.httpd.shutdown, daemon=True).start()
+            return
+        if path == "/close":
+            # pagehide beacon. NOT a stop: a reload fires the same beacon right
+            # before the new document's first GET. The watchdog decides after the
+            # grace window, exactly like the video sibling does.
+            if not self._authorised(url):
+                return self._send(403, b"bad token", "text/plain")
+            self._send(200, b"bye", "text/plain")
+            try:
+                self.state.close_req = time.monotonic()
+            except Exception:
+                pass
             return
         if path.startswith("/open/"):
             if not self._authorised(url):
@@ -1629,9 +1652,29 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def watchdog(state: State, idle: int):
+    """The two timers in one loop: a close beacon with a grace window, then the idle exit.
+
+    A closed window and a reload both fire pagehide -> /close. Giving the beacon a
+    grace window and cancelling it when a document load follows (the new page's GET
+    lands right after the beacon) keeps a reload from killing the server, which is
+    what used to happen. A window that really closed never loads again, so the
+    grace expires and we shut down in about five seconds instead of the idle wait.
+    """
+    CLOSE_GRACE = 5.0
     while True:
-        time.sleep(2.0)
-        if idle > 0 and time.monotonic() - state.last_ping > idle:
+        time.sleep(0.5)
+        now = time.monotonic()
+        if state.close_req:
+            if state.last_load + 2.0 > state.close_req:
+                state.close_req = 0.0                  # a reload, not a closed window
+            elif now - state.close_req > CLOSE_GRACE:
+                state.close_req = 0.0
+                try:
+                    state.store.close()
+                except Exception:
+                    pass
+                os._exit(0)
+        if idle > 0 and now - state.last_ping > idle:
             try:
                 state.store.close()   # checkpoint the WAL; os._exit would skip it
             except Exception:
@@ -3446,18 +3489,118 @@ def pick_browser(explicit: str) -> str:
     return ""
 
 
+def viewer_profile_dir(paths) -> str:
+    """One Chrome profile per folder, so two viewer windows are two browser processes.
+
+    Chrome hands a launch that names the SAME --user-data-dir to the browser that is
+    already running: the new window is then created by that process, its window flags
+    are ignored, and closing one window can take the other with it. The video sibling
+    hit the same thing with its stage window (its own profile = its own process = its
+    own window). A profile per folder gives every viewer window its own browser
+    process, its own remembered size/state and an independent close.
+    """
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    root = os.path.join(cache, "kehys", "profiles")
+    norm = sorted({os.path.realpath(to_path(p)) for p in paths if p})
+    key = hashlib.sha1("\n".join(norm).encode("utf-8", "replace")).hexdigest()[:12]
+    profile = os.path.join(root, key or "default")
+    os.makedirs(profile, exist_ok=True)
+    try:
+        os.utime(profile, None)              # mtime = last used, for pruning
+    except OSError:
+        pass
+    prune_viewer_profiles(root, keep=40)
+    return profile
+
+
+def prune_viewer_profiles(root: str, keep: int = 40) -> None:
+    try:
+        dirs = [(os.stat(os.path.join(root, n)).st_mtime, os.path.join(root, n))
+                for n in os.listdir(root)]
+    except OSError:
+        return
+    dirs.sort(reverse=True)
+    for _mtime, path in dirs[keep:]:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _browser_lock_owner(profile: str):
+    """The pid Chromium's SingletonLock names (`<host>-<pid>`), None when unreadable."""
+    try:
+        target = os.readlink(os.path.join(profile, "SingletonLock"))
+    except OSError:
+        return None
+    tail = str(target).rsplit("-", 1)[-1]
+    try:
+        return int(tail)
+    except ValueError:
+        return None
+
+
+def _pid_alive(pid: int) -> bool:
+    if not pid or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return os.path.exists(f"/proc/{pid}")
+
+
+def clear_browser_locks(profile: str, force: bool = False) -> bool:
+    """Drop Chromium's single-instance lock files.
+
+    Only when the pid the lock names is dead, unless `force`: a live owner means a
+    browser is genuinely using the profile and clearing its lock would break it.
+    True when something was removed.
+    """
+    if not force:
+        owner = _browser_lock_owner(profile)
+        if owner and _pid_alive(owner):
+            return False
+    removed = False
+    for name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        try:
+            os.remove(os.path.join(profile, name))
+            removed = True
+        except OSError:
+            pass
+    return removed
+
+
+def _viewer_pdeathsig() -> None:
+    """In the forked child: die with the server (PR_SET_PDEATHSIG, SIGTERM).
+
+    A viewer window used to outlive its server when the process went away: it stayed
+    pointing at a dead port. With the death signal the window closes with kehys.
+    """
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, 15)   # PR_SET_PDEATHSIG=1
+    except Exception:
+        pass
+
+
 def spawn_viewer(cmd: str, url: str, profile: str) -> None:
     if "firefox" in cmd:
         args = [cmd, "--new-window", url]
     else:
-        # Isolated throwaway profile: no first-run wizard, no clashing with the
-        # everyday browser, and the window keeps its own size/state.
+        # Isolated per-folder profile: no first-run wizard, no clashing with the
+        # everyday browser or with another viewer window, and the window keeps its
+        # own size/state.
         args = [cmd, f"--app={url}", f"--user-data-dir={profile}",
                 "--no-first-run", "--no-default-browser-check",
                 "--disable-session-crashed-bubble", "--hide-crash-restore-bubble",
+                "--disable-translate", "--disable-features=Translate,TranslateUI",
                 "--window-size=1600,950"]
-    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True)
+    try:
+        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, preexec_fn=_viewer_pdeathsig)
+    except (OSError, ValueError):
+        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
 
 
 def wait_for_client(state: "State", t0: float, timeout: float) -> bool:
@@ -3476,26 +3619,28 @@ def open_viewer(state: "State", opts, url: str) -> None:
         webbrowser.open(url)
         return
 
-    cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    profile = os.path.join(cache, "kehys", "chrome")
-    os.makedirs(profile, exist_ok=True)
+    # Per-folder profile: another topic's window is another browser process, so the
+    # two never merge into one window or close each other.
+    profile = viewer_profile_dir(getattr(state, "dirs", None) or getattr(state, "source_paths", None) or [])
 
     t0 = time.monotonic()
     spawn_viewer(cmd, url, profile)
     print(f"kehys: opened with {cmd}")
 
-    # A browser that dies on launch is nearly always a stale single-instance lock
-    # left behind by a killed viewer window: no page ever checks in. Clear the
-    # lock files and try once more before telling the operator to open the URL.
     if wait_for_client(state, t0, 12.0):
         return
+    # A browser that dies on launch is nearly always a single-instance lock left behind
+    # by a killed window. The lock names its owner pid (SingletonLock is a <host>-<pid>
+    # symlink), so a dead owner is cleared at once and a live one is left alone.
+    if clear_browser_locks(profile, force=False):
+        print("kehys: cleared a stale browser lock; retrying", file=sys.stderr)
+        t0 = time.monotonic()
+        spawn_viewer(cmd, url, profile)
+        if wait_for_client(state, t0, 12.0):
+            return
     print("kehys: no viewer window checked in; clearing browser state and retrying",
           file=sys.stderr)
-    for name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
-        try:
-            os.remove(os.path.join(profile, name))
-        except OSError:
-            pass
+    clear_browser_locks(profile, force=True)
     t0 = time.monotonic()
     spawn_viewer(cmd, url, profile)
     if not wait_for_client(state, t0, 12.0):

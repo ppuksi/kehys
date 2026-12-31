@@ -7,6 +7,25 @@ One line per change. The long-form notes — every measurement, check count and 
 as written at the time — moved to [`docs/PROOFS.md`](docs/PROOFS.md) in 0.28; the reasoning
 behind each design lives in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 0.33 — 2026-12-31
+
+- A viewer window per folder: each window gets its own browser profile
+  (`~/.cache/kehys/profiles/<hash>`, last 40 kept), so two folders open two browser
+  processes and two windows. A shared `--user-data-dir` made Chrome hand the second
+  launch to the first browser: no separate window, and closing one window could take
+  the other with it.
+- The window now dies with the server (PR_SET_PDEATHSIG in the spawned browser), so an
+  exiting kehys never leaves a window pointing at a dead port. (Killing a server hard
+  no longer leaves a floating window behind.)
+- `/close` is a beacon, not a stop: the watchdog gives it a 5 s grace and cancels it if
+  a document load (GET `/`) follows, so a reload survives. A window that really closed
+  exits in ~5 s instead of waiting for the idle timeout (45 s).
+- Stale browser locks are cleared only when the pid named in `SingletonLock` is dead;
+  a live owner keeps its lock, and a force clear is the last resort after a retry.
+- `--disable-translate --disable-features=Translate,TranslateUI` on the viewer window.
+- scripts/probe_windows.py: fake-browser test of two profiles, the close grace, the
+  reload cancel and the death signal (10 checks).
+
 ## 0.32 — 2026-12-20
 
 - Three page rules, cycled with `a` and remembered as the `layout` setting (`--layout` /
