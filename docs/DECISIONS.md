@@ -722,3 +722,16 @@ as long as its browser does, and exits a moment after the browser is killed (mea
 on screen trailed the browser's badge during a fetch. It now asks every 1.2 s for 20 s
 after the last generation change and 4 s otherwise — the same endpoint, just a faster
 beat while something is happening.
+
+
+## 0.35 — pick mode is a server-mediated hook, not a cross-origin call
+
+The page posts `{picks, commit}` to its own server (`POST /pick?t=<token>`); the Python side
+forwards `{dir, picks, commit}` to `--pick-hook`. Two reasons: the hook (kehook) rejects any
+request that carries an `http(s)://` Origin, and a browser-origin POST from the page would need
+CORS on the hook. Server-to-server keeps the page single-origin.
+
+Picks are stored by file NAME, not index (index moves with sort/append); digits pick a slot
+only when that slot exists on the current page so the "images per screen" digit binding stays
+usable. Closing the window with picks is a send (`pagehide` beacon, `commit:true`), Backspace
+is the explicit send.
