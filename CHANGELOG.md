@@ -7,6 +7,21 @@ One line per change. The long-form notes — every measurement, check count and 
 as written at the time — moved to [`docs/PROOFS.md`](docs/PROOFS.md) in 0.28; the reasoning
 behind each design lives in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 0.36 — 2026-12-31
+
+- The picker moved OUT of kehys core into `kehys_pick.py`, an extension module loaded only
+  when `--pick-hook URL` is given: kehys stays a viewer, with two tiny hooks
+  (`window.__kehysExt.afterRender` / `.onKey`) and a `/pick` route that only exists when
+  the module is loaded. `install.sh` installs the module beside the script.
+- Pick bar in the top-left corner: `picked 3/17 · bridge ok` (or `BRIDGE DOWN` + the reason,
+  and the grab summary after a commit) — the bridge state is asked once at load so a dead
+  hook is visible before any pick.
+- **Right Ctrl** toggles the pick too (gridaze's pick key); Enter still does; the slot
+  digits pick the tile when that slot exists.
+- Closing the window no longer sends a second grab for a set the hook already took (the
+  page remembers the signature it committed; kehook remembers the same signature in
+  `.grab.json` and answers from cache).
+
 ## 0.35 — 2026-12-31
 
 - Pick mode (`--pick-hook URL`): each picture on the current page gets a slot number, the

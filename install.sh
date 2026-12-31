@@ -25,6 +25,13 @@ mkdir -p "$BIN" "$APPS" "$SERVICEMENU"
 install -m 755 "$SRC/kehys" "$BIN/kehys"
 echo "installed $BIN/kehys"
 
+# The picker is an extension module, loaded only with --pick-hook. Install it beside the
+# script so kehys can import it; kehys without the flag never touches it.
+if [ -r "$SRC/kehys_pick.py" ]; then
+    install -m 644 "$SRC/kehys_pick.py" "$BIN/kehys_pick.py"
+    echo "installed $BIN/kehys_pick.py"
+fi
+
 # The project was called folio (and imgrid before that). Keep the old names working: a
 # symlink costs nothing and the muscles remember.
 ln -sf "$BIN/kehys" "$BIN/folio"

@@ -735,3 +735,12 @@ Picks are stored by file NAME, not index (index moves with sort/append); digits 
 only when that slot exists on the current page so the "images per screen" digit binding stays
 usable. Closing the window with picks is a send (`pagehide` beacon, `commit:true`), Backspace
 is the explicit send.
+
+
+## 0.36 — the picker is a module, kehys stays the viewer
+
+Pick mode began as edits all over the page script. That is not a viewer feature: it is one
+person's grab workflow. So the whole picker (pick bar, badges, keys, the `/pick` bridge)
+moved to `kehys_pick.py`, imported only when `--pick-hook` is passed. kehys core keeps two
+hooks (`window.__kehysExt.afterRender`, `.onKey`) and a `/pick` route that answers 404
+when the module is absent. A normal kehys run carries no pick code at all.
