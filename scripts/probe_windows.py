@@ -24,6 +24,19 @@ ROOT = tempfile.mkdtemp(prefix="kehys-multi-")
 FAKE = os.path.join(ROOT, "fake-browser.sh")
 LOG = os.path.join(ROOT, "fake.log")
 
+ONEPING_SRC = """#!/bin/sh
+# behaves like a window whose background timers are throttled: one check-in, then quiet
+echo "PID $$ ARGS $*" >> "$FAKE_LOG"
+url=""
+for a in "$@"; do
+  case "$a" in
+    --app=http*) url="${a#--app=}" ;;
+  esac
+done
+[ -n "$url" ] && curl -s -o /dev/null "${url}api/list"
+sleep 60
+"""
+
 FAKE_SRC = """#!/bin/sh
 echo "PID $$ ARGS $*" >> "$FAKE_LOG"
 url=""
@@ -169,6 +182,48 @@ def main() -> int:
     time.sleep(0.5)
     check("B's browser child dies with the server", wait_dead(pid_b, 3.0), f"pid {pid_b}")
     check("B exited", not alive(proc_b))
+
+    # 4b. a window in the background: its pings stop (throttled timers) but the browser
+    #     process is still there, so the idle timeout must NOT close it
+    oneping = os.path.join(ROOT, "oneping-browser.sh")
+    with open(oneping, "w") as fh:
+        fh.write(ONEPING_SRC)
+    os.chmod(oneping, 0o755)
+    d_dir = make_pics("topic-d", 2)
+    env = dict(os.environ, FAKE_LOG=LOG)
+    proc_d = subprocess.Popen(
+        [sys.executable, KEHYS, "--browser", oneping, "--idle", "3", d_dir],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    url_d = None
+    end = time.time() + 20
+    while time.time() < end:
+        line = proc_d.stdout.readline()
+        if "->" in line:
+            url_d = line.rsplit("->", 1)[1].strip()
+            break
+    check("silent-window kehys started", bool(url_d), str(url_d))
+    time.sleep(7)                       # well past --idle 3
+    check("idle timeout ignored while the window is alive", alive(proc_d))
+    # the window is closed now: kill the fake browser process
+    for l in open(LOG):
+        if l.startswith("PID ") and "oneping" not in l:
+            pass
+    pids_d = []
+    for line in open(LOG):
+        if line.startswith("PID "):
+            pids_d.append(int(line.split()[1]))
+    # the newest fake pid belongs to this kehys
+    if pids_d:
+        try:
+            os.kill(pids_d[-1], signal.SIGKILL)
+        except OSError:
+            pass
+    t = time.time()
+    while time.time() - t < 8 and alive(proc_d):
+        time.sleep(0.25)
+    check("exits once the window is gone", not alive(proc_d), f"{time.time() - t:.1f}s")
+    if alive(proc_d):
+        proc_d.kill()
 
     # 5. reload keeps the server: close beacon followed straight away by a document load
     c_dir = make_pics("topic-c", 3)

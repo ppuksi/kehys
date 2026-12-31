@@ -7,6 +7,17 @@ One line per change. The long-form notes — every measurement, check count and 
 as written at the time — moved to [`docs/PROOFS.md`](docs/PROOFS.md) in 0.28; the reasoning
 behind each design lives in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 0.34 — 2026-12-31
+
+- The idle exit no longer fires while the viewer window exists: the watchdog asks the
+  browser process we spawned, not just the page's ping. A background window's timers
+  are throttled by Chrome, the ping went quiet, and the window closed itself 45 s in.
+- The page asks /ping every 1.2 s for 20 s after the folder last changed (then back to
+  4 s), so a feed being fetched into the folder shows up while it grows instead of
+  trailing the source by half a minute.
+- scripts/probe_windows.py: +3 checks (a silent window keeps its server; it exits when
+  the window goes away; 13 in total).
+
 ## 0.33 — 2026-12-31
 
 - A viewer window per folder: each window gets its own browser profile

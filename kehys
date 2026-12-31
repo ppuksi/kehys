@@ -767,7 +767,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.33"
+VERSION = "0.34"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "layout": "legacy", "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -900,6 +900,7 @@ class State:
         # Set by the page's pagehide beacon. A reload cancels it; a closed window
         # leaves it standing (see watchdog).
         self.close_req = 0.0
+        self.viewer_procs: list = []
         self.start_index = 0
         self.start_anchor = False
         self.anchor_path = ""
@@ -1674,7 +1675,7 @@ def watchdog(state: State, idle: int):
                 except Exception:
                     pass
                 os._exit(0)
-        if idle > 0 and now - state.last_ping > idle:
+        if idle > 0 and now - state.last_ping > idle and not _viewer_alive(state):
             try:
                 state.store.close()   # checkpoint the WAL; os._exit would skip it
             except Exception:
@@ -3425,12 +3426,22 @@ window.addEventListener("resize", () => {
 });
 
 /* heartbeat keeps the local server alive only as long as this window is, and the answer
-   carries the folder's generation: new pictures on disk arrive on this, not on a new timer */
-setInterval(() => {
+   carries the folder's generation: new pictures on disk arrive on this, not on a new timer.
+   While the folder is still growing (a feed being fetched into it) the question is asked
+   more often — every 4 s made the count on screen lag far behind the browser's own badge;
+   1.2 s for 20 s after the last change, then back to the slow beat. */
+let genAt = Date.now();
+function pingOnce() {
   fetch("/ping").then((r) => r.json()).then((m) => {
-    if (m && m.gen && state.gen && m.gen !== state.gen) refreshManifest();
-  }).catch(() => {});
-}, 4000);
+    if (m && m.gen && state.gen && m.gen !== state.gen) {
+      genAt = Date.now();
+      refreshManifest();
+    }
+  }).catch(() => {}).finally(() => {
+    setTimeout(pingOnce, Date.now() - genAt < 20000 ? 1200 : 4000);
+  });
+}
+setTimeout(pingOnce, 1200);
 if (!location.search.includes("noclose")) {
   window.addEventListener("pagehide", () => {
     try { navigator.sendBeacon("/close?t=" + encodeURIComponent(state.token)); } catch (e) {}
@@ -3570,6 +3581,30 @@ def clear_browser_locks(profile: str, force: bool = False) -> bool:
     return removed
 
 
+def _remember_viewer(state: "State", proc) -> None:
+    if proc is not None:
+        state.viewer_procs.append(proc)
+
+
+def _viewer_alive(state: "State") -> bool:
+    """Is any browser process we spawned still running?
+
+    The idle exit used to be driven only by the page's ping. A window that is in the
+    background can have its timers throttled by the browser (an app window that lost
+    focus is the normal case while reading the forum), so the ping went quiet, the idle
+    watchdog fired and — now that the window dies with its server — the window simply
+    vanished. The spawned browser is the ground truth: while it is running the window
+    exists and the server stays.
+    """
+    for proc in list(getattr(state, "viewer_procs", ())):
+        try:
+            if proc.poll() is None:
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def _viewer_pdeathsig() -> None:
     """In the forked child: die with the server (PR_SET_PDEATHSIG, SIGTERM).
 
@@ -3583,7 +3618,8 @@ def _viewer_pdeathsig() -> None:
         pass
 
 
-def spawn_viewer(cmd: str, url: str, profile: str) -> None:
+def spawn_viewer(cmd: str, url: str, profile: str):
+    """Spawn the viewer window; returns the browser Popen (None if it could not start)."""
     if "firefox" in cmd:
         args = [cmd, "--new-window", url]
     else:
@@ -3596,11 +3632,14 @@ def spawn_viewer(cmd: str, url: str, profile: str) -> None:
                 "--disable-translate", "--disable-features=Translate,TranslateUI",
                 "--window-size=1600,950"]
     try:
-        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True, preexec_fn=_viewer_pdeathsig)
+        return subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True, preexec_fn=_viewer_pdeathsig)
     except (OSError, ValueError):
-        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        try:
+            return subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)
+        except OSError:
+            return None
 
 
 def wait_for_client(state: "State", t0: float, timeout: float) -> bool:
@@ -3624,7 +3663,7 @@ def open_viewer(state: "State", opts, url: str) -> None:
     profile = viewer_profile_dir(getattr(state, "dirs", None) or getattr(state, "source_paths", None) or [])
 
     t0 = time.monotonic()
-    spawn_viewer(cmd, url, profile)
+    _remember_viewer(state, spawn_viewer(cmd, url, profile))
     print(f"kehys: opened with {cmd}")
 
     if wait_for_client(state, t0, 12.0):
@@ -3635,14 +3674,14 @@ def open_viewer(state: "State", opts, url: str) -> None:
     if clear_browser_locks(profile, force=False):
         print("kehys: cleared a stale browser lock; retrying", file=sys.stderr)
         t0 = time.monotonic()
-        spawn_viewer(cmd, url, profile)
+        _remember_viewer(state, spawn_viewer(cmd, url, profile))
         if wait_for_client(state, t0, 12.0):
             return
     print("kehys: no viewer window checked in; clearing browser state and retrying",
           file=sys.stderr)
     clear_browser_locks(profile, force=True)
     t0 = time.monotonic()
-    spawn_viewer(cmd, url, profile)
+    _remember_viewer(state, spawn_viewer(cmd, url, profile))
     if not wait_for_client(state, t0, 12.0):
         print(f"kehys: still no viewer window - open {url} manually", file=sys.stderr)
 

@@ -708,3 +708,17 @@ waiting out the 45 s idle timer. `last_ping` stays "any request" for the idle ti
 `last_load` is the document-only clock the beacon compares against — the first version
 compared `last_ping`, which the beacon's own POST had just refreshed, so a close could
 never fire.
+
+**The viewer window's existence decides the idle exit (0.34).** Timers in a browser
+window that is not in front are throttled; a kehys window left in the background behind
+the forum stopped pinging after a while, the 45 s idle watchdog fired, and since the
+window now dies with its server (0.33) the window closed itself mid-review — the
+extension saw the kehys process gone and dropped the feed. The spawned browser Popen is
+the ground truth: `_viewer_alive()` is checked before the idle exit, so the server stays
+as long as its browser does, and exits a moment after the browser is killed (measured
+0.3 s with `--idle 3` and a fake browser that pings once then stays quiet).
+
+**A faster ping while the folder grows.** The page asked /ping every 4 s, so the count
+on screen trailed the browser's badge during a fetch. It now asks every 1.2 s for 20 s
+after the last generation change and 4 s otherwise — the same endpoint, just a faster
+beat while something is happening.
