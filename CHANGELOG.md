@@ -7,6 +7,20 @@ One line per change. The long-form notes — every measurement, check count and 
 as written at the time — moved to [`docs/PROOFS.md`](docs/PROOFS.md) in 0.28; the reasoning
 behind each design lives in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## 0.35 — 2026-12-31
+
+- Pick mode (`--pick-hook URL`): each picture on the current page gets a slot number, the
+  pointer remembers the tile it is on (`state.hotIdx`), **Enter** picks/unpicks it, **Backspace**
+  (or `b`) sends the picked set now, and the same slot digits pick a tile when a slot exists
+  (digits still set "images per screen" otherwise). The set is keyed on file NAMES, so a
+  re-sort or a page flip never moves a pick onto another picture.
+- Closing the window with picks is a send: `pagehide` beacons `{picks, commit:true}` to the
+  server's `/pick`, which forwards `{dir, picks, commit}` to the hook (kehook). A serve-side
+  `/pick` is the only thing that reaches the hook — the page never talks cross-origin to it.
+- Picked cells get a green outline and a green number badge; the picked count is in the hint
+  line after every toggle.
+- `GET /api/list` now also advertises `pickHook` and `dir` so the page knows its folder.
+
 ## 0.34 — 2026-12-31
 
 - The idle exit no longer fires while the viewer window exists: the watchdog asks the

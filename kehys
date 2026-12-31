@@ -46,6 +46,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
+import urllib.request
 
 # --------------------------------------------------------------------------- #
 # discovery
@@ -767,7 +768,7 @@ class DimStore:
         self.conn = None
 
 
-VERSION = "0.34"
+VERSION = "0.35"
 SETTINGS_DEFAULTS = {"minFill": 0.85, "perPage": 6, "layout": "legacy", "metaScale": 0.7,
                      "shrink": 2600, "opener": "", "hud": "auto"}
 HUD_MODES = ("auto", "always", "never")
@@ -901,6 +902,10 @@ class State:
         # leaves it standing (see watchdog).
         self.close_req = 0.0
         self.viewer_procs: list = []
+        # Pick mode: the page marks pictures (Enter), the server hands the marked set to
+        # the hook (kehook) which maps them to the torrent's files. No hook, no pick UI.
+        self.pick_hook = str(getattr(opts, "pick_hook", "") or "")
+        self.picks: set[str] = set()
         self.start_index = 0
         self.start_anchor = False
         self.anchor_path = ""
@@ -1338,6 +1343,8 @@ class State:
             "token": self.token,
             "sort": sort,
             "settings": self.settings_payload(),
+            "pickHook": self.pick_hook,
+            "dir": (self.source_paths[0] if self.source_paths else ""),
         }
 
     def _dir_stamps(self) -> dict[str, int]:
@@ -1394,6 +1401,33 @@ class State:
             self._meta.clear()
             self._prompts.clear()
         return True
+
+    def forward_picks(self, commit: bool) -> dict:
+        """Hand the picked names to the hook (kehook). The hook owns the topic mapping and
+        the torrent client; this server only knows the folder and what was marked."""
+        if not self.pick_hook:
+            return {"ok": False, "error": "no pick hook configured", "picks": len(self.picks)}
+        payload = {"dir": (self.source_paths[0] if self.source_paths else ""),
+                   "picks": sorted(self.picks), "commit": bool(commit)}
+        try:
+            req = urllib.request.Request(
+                self.pick_hook,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                body = resp.read().decode("utf-8", "replace")
+            try:
+                out = json.loads(body)
+            except ValueError:
+                out = {"ok": True, "raw": body[:200]}
+            if isinstance(out, dict):
+                out["picks"] = len(self.picks)
+                return out
+            return {"ok": True, "picks": len(self.picks)}
+        except Exception as exc:                     # noqa: BLE001 - a dead hook must not hang the page
+            return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc),
+                    "picks": len(self.picks)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1633,6 +1667,20 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             return
+        if path == "/pick":
+            if not self._authorised(url):
+                return self._send(403, b"bad token", "text/plain")
+            try:                                # do_POST already read the body
+                payload = json.loads((body or b"{}").decode("utf-8", "replace"))
+            except (ValueError, UnicodeDecodeError):
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            names = payload.get("picks")
+            if isinstance(names, list):
+                self.state.picks = {n for n in names if isinstance(n, str)}
+            result = self.state.forward_picks(bool(payload.get("commit")))
+            return self._send(200, json.dumps(result).encode(), "application/json")
         if path.startswith("/open/"):
             if not self._authorised(url):
                 return self._send(403, b"bad token", "text/plain")
@@ -1704,6 +1752,12 @@ PAGE = r"""<!doctype html>
   .cell img { display:block; width:100%; height:100%; object-fit:contain; }
   .cell.pixel img { image-rendering:pixelated; }
   .cell.anchor { outline:2px solid var(--accent); outline-offset:-2px; }
+  .cell.picked { outline:3px solid #3ddc84; outline-offset:-3px; }
+  .cell .pnum { position:absolute; left:7px; top:7px; min-width:22px; height:22px; padding:0 7px;
+    display:flex; align-items:center; justify-content:center; border-radius:6px;
+    background:rgba(0,0,0,.62); color:#e8eef7; font:600 13px/1 ui-monospace,Menlo,monospace;
+    pointer-events:none; z-index:3; }
+  .cell.picked .pnum { background:#3ddc84; color:#06220f; }
   #hud { position:fixed; left:14px; top:12px; color:var(--dim);
          text-shadow:0 1px 3px #000; opacity:0; transition:opacity .35s; pointer-events:none;
          white-space:nowrap; font-variant-numeric:tabular-nums;
@@ -2084,6 +2138,10 @@ const state = {
   confirm: null,                 // the delete prompt: [{idx, name}, ...] waiting for Enter
   epoch: 0,                      // bumped whenever the indices change meaning (sort, jump)
   jumping: false,                // a window move is in flight (Home/End)
+  pickHook: "",                  // kehook's /pick URL; empty = pick mode off
+  dir: "",                       // this folder, sent along with the picks
+  picks: new Set(),              // picked file NAMES (an index moves, a name does not)
+  hotIdx: -1,                    // the cell the pointer is on (Enter picks it)
 };
 
 let quietPage = false;      // a render the reader did not ask for: no hud flash
@@ -3059,8 +3117,16 @@ function render() {
       el.style.height = Math.max(1, Math.round(c.h)) + "px";
       el.dataset.idx = String(c.idx);
       el.title = state.names[c.idx] + "  (click to open in your image viewer)";
+      if (state.pickHook) {
+        if (state.picks.has(state.names[c.idx])) el.classList.add("picked");
+        const num = document.createElement("div");
+        num.className = "pnum";
+        num.textContent = String(shownIdxs.length + 1);
+        el.appendChild(num);
+      }
       el.addEventListener("mouseenter", () => {
         clearTimeout(hoverTimer);
+        state.hotIdx = c.idx;
         hoverTimer = setTimeout(() => showMeta(el), 650);
       });
       el.addEventListener("mouseleave", () => {
@@ -3273,6 +3339,43 @@ window.addEventListener("keyup", (e) => {
   if (e.key === "m" || e.key === "M") mHeld = false;
 });
 
+/* ---------------------------------------------------------------- pick -- */
+
+function pageSlots() {
+  const pg = state.pages[state.page];
+  if (!pg) return [];
+  const out = [];
+  for (const row of pg.lay.cellRows) for (const c of row.cells) out.push(c.idx);
+  return out;
+}
+
+function sendPick(commit) {
+  fetch("/pick?t=" + encodeURIComponent(state.token), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ picks: [...state.picks], commit: !!commit }),
+  }).then((r) => r.json()).then((j) => {
+    if (!commit || !j) return;
+    if (j.ok) showHint(j.summary || `grab sent · ${j.picks || state.picks.size} picked`, 5000);
+    else showHint("grab: " + (j.error || "failed"), 5000);
+  }).catch(() => {});
+}
+
+function togglePick(idx) {
+  if (idx < 0 || !state.names[idx]) return;
+  const name = state.names[idx];
+  if (state.picks.has(name)) state.picks.delete(name); else state.picks.add(name);
+  render();
+  sendPick(false);
+  showHint(`${state.picks.has(name) ? "picked" : "unpicked"} ${name} · ${state.picks.size} selected`, 1600);
+}
+
+function commitPicks() {
+  if (!state.picks.size) { showHint("nothing picked — Enter selects the picture under the cursor", 2200); return; }
+  showHint(`sending ${state.picks.size} to the grab...`, 2500);
+  sendPick(true);
+}
+
 window.addEventListener("keydown", (e) => {
   const isDel = e.key === "Delete" || e.key === "Del" || e.code === "Delete";
   // Ctrl+Delete is the shortcut that skips the question, so it has to be read before the
@@ -3371,6 +3474,20 @@ window.addEventListener("keydown", (e) => {
   }
   else if (k === "[") { e.preventDefault(); layoutStep(-1); }
   else if (k === "]") { e.preventDefault(); layoutStep(1); }
+  else if (state.pickHook && k === "Enter") {   // pick / unpick the picture under the cursor
+    e.preventDefault();
+    const slots = pageSlots();
+    togglePick(state.hotIdx >= 0 && state.names[state.hotIdx] ? state.hotIdx
+               : (slots.length ? slots[0] : -1));
+  }
+  else if (state.pickHook && (k === "Backspace" || k === "b")) {   // send the picks now
+    e.preventDefault();
+    if (!e.repeat) commitPicks();
+  }
+  else if (state.pickHook && /^[1-9]$/.test(k) && pageSlots().length >= parseInt(k, 10)) {
+    e.preventDefault();                        // a slot number picks that tile (gridaze's slot rule)
+    togglePick(pageSlots()[parseInt(k, 10) - 1]);
+  }
   else if (/^[1-9]$/.test(k)) {
     e.preventDefault();
     const wasAuto = state.layout === "auto";
@@ -3444,6 +3561,14 @@ function pingOnce() {
 setTimeout(pingOnce, 1200);
 if (!location.search.includes("noclose")) {
   window.addEventListener("pagehide", () => {
+    try {
+      if (state.pickHook && state.picks.size) {
+        // closing the view IS the send: the picked titles go to the hook (kehook grabs)
+        navigator.sendBeacon(
+          "/pick?t=" + encodeURIComponent(state.token),
+          JSON.stringify({ picks: [...state.picks], commit: true }));
+      }
+    } catch (e) {}
     try { navigator.sendBeacon("/close?t=" + encodeURIComponent(state.token)); } catch (e) {}
   });
 }
@@ -3459,6 +3584,8 @@ fetch("/api/list").then((r) => r.json()).then(async (m) => {
   state.startIdx = m.startIndex || 0;
   state.anchor = !!m.anchor;
   state.token = m.token || "";
+  state.pickHook = m.pickHook || "";
+  state.dir = m.dir || "";
   state.sortBy = m.sort || "name";
   if (m.settings) {                     // the layout knobs you last used
     state.minFill = m.settings.minFill ?? state.minFill;
@@ -3719,6 +3846,9 @@ def main(argv=None) -> int:
     ap.add_argument("--files-only", action="store_true",
                     help="show exactly the files given and nothing else (default: an image "
                          "argument means its whole folder, opened at that image)")
+    ap.add_argument("--pick-hook", default="", dest="pick_hook",
+                    help="URL that receives the picked file names (POST JSON {dir, picks, commit}); "
+                         "kehook /pick in the pornolab flow. Unset = no pick mode")
     ap.add_argument("--opener", default=None,
                     help="command used when you click an image (default: saved, else xdg-open, "
                          "which opens your default image app; e.g. --opener gwenview)")
